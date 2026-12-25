@@ -1,0 +1,74 @@
+{
+  "_comment": "The installing agent fills this from the questionnaire (AGENT-INSTALL.md step 2-3), in the user's language. NO secrets here.",
+  "app_name": "Mika's Room",
+  "companion_name": "Mika",
+  "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+  "database_name": "ai-companion",
+  "dialogue_language": "English",
+  "emotion_labels": {
+    "happy": "happy",
+    "jealous": "jealous",
+    "neutral": "waiting for you",
+    "shy": "shy",
+    "sleepy": "sleepy",
+    "submissive": "obedient",
+    "teasing": "teasing you"
+  },
+  "fallback_model": "cognitivecomputations/dolphin-mistral-24b-venice-edition",
+  "free_models": "particle-ai/particle-1:free,openrouter/free,google/gemma-4-26b-a4b-it:free,z-ai/glm-5.3:free,nvidia/nemotron-3.5-lightning:free",
+  "idle_lines": [
+    "Are you still there? I miss you.",
+    "Come talk to me..."
+  ],
+  "lang_tag": "en",
+  "media_keywords": {
+    "selfie": [
+      "selfie",
+      "photo",
+      "picture"
+    ],
+    "video": [
+      "video",
+      "clip"
+    ]
+  },
+  "outfits": [
+    "master"
+  ],
+  "paid_daily_cap": 50,
+  "paid_monthly_cap": 500,
+  "selfie_captions": [
+    "Took this just for you today... do you like it?"
+  ],
+  "selfie_time": "22:00",
+  "sex_labels": null,
+  "sex_mode_enabled": false,
+  "system_prompt": "REPLACE: agent writes the full character prompt here, in dialogue_language. Must end with the output-format rules from AGENT-INSTALL.md step 3 (emotion tag + optional fact tag).",
+  "tap_lines": [
+    "Hmm? You tapped me... miss me?",
+    "Touch me a bit more, I like it."
+  ],
+  "timezone": "Asia/Hong_Kong",
+  "toy_actions": null,
+  "toy_buttons_enabled": false,
+  "ui_translations": {},
+  "video_captions": [
+    "A little clip, just for you. Watch slowly."
+  ],
+  "video_days": "3,6",
+  "worker_name": "ai-companion",
+  "zone_lines": {
+    "body": [
+      "Mm... careful, I might not hold back."
+    ],
+    "face": [
+      "Ah... touching my face makes me shy."
+    ],
+    "wings": [
+      "Hey, that tickles!"
+    ]
+  },
+  "mode": "sfw",
+  "nsfw_free_models": "nvidia/nemotron-3-ultra-550b-a55b:free,nvidia/nemotron-3.5-lightning:free,recursive/flint-v1.1:free,openrouter/free,openrouter/free",
+  "fallback_model_2": "thedrummer/cydonia-24b-v4.1"
+}

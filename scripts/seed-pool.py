@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Upload selfie/video files to YOUR companion's media pool.
+
+Usage:
+  COMPANION_URL=https://<worker>.<subdomain>.workers.dev \
+  UPLOAD_TOKEN=<your token> \
+  python3 scripts/seed-pool.py selfie file1.webp [file2.webp ...]
+  python3 scripts/seed-pool.py video clip1.mp4 [...]
+
+Files must be <700KB. Optional variety tags: put manifest.json next to the
+files: [{"name": "file1.webp", "variety": {"outfit": "...", "scene": "...",
+"action": "..."}}] - used to avoid repeat-feeling deliveries.
+"""
+import json, os, sys, urllib.request, uuid
+from pathlib import Path
+
+BASE = os.environ.get("COMPANION_URL", "").rstrip("/")
+TOKEN = os.environ.get("UPLOAD_TOKEN", "")
+if not BASE or not TOKEN:
+    sys.exit("set COMPANION_URL and UPLOAD_TOKEN env vars (your own deployment)")
+
+def upload(kind, path, variety):
+    mime = "image/webp" if kind == "selfie" else "video/mp4"
+    boundary = uuid.uuid4().hex
+    body = b""
+    for name, value in (("kind", kind), ("variety", json.dumps(variety, ensure_ascii=False))):
+        body += (f"--{boundary}\r\nContent-Disposition: form-data; "
+                 f'name="{name}"\r\n\r\n{value}\r\n').encode()
+    body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+             f'filename="{path.name}"\r\nContent-Type: {mime}\r\n\r\n').encode()
+    body += path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
+    req = urllib.request.Request(
+        BASE + "/api/media/upload", data=body, method="POST",
+        headers={"content-type": f"multipart/form-data; boundary={boundary}",
+                 "x-upload-token": TOKEN})
+    try:
+        with urllib.request.urlopen(req) as r:
+            return r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+
+def main():
+    if len(sys.argv) < 3 or sys.argv[1] not in ("selfie", "video"):
+        sys.exit(__doc__)
+    kind, files = sys.argv[1], [Path(f) for f in sys.argv[2:]]
+    manifest = {}
+    mp = files[0].resolve().parent / "manifest.json"
+    if mp.exists():
+        manifest = {m["name"]: m.get("variety", {}) for m in json.loads(mp.read_text())}
+    for f in files:
+        if f.stat().st_size >= 700000:
+            print(f"SKIP {f.name}: >=700KB, compress first"); continue
+        status, text = upload(kind, f, manifest.get(f.name, {}))
+        print(f"{f.name}: HTTP {status} {text[:120]}")
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-HK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#232327">
+<title>__APP_NAME__</title>
+<meta name="apple-mobile-web-app-title" content="__APP_NAME__">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png">
+<style>#scene{position:absolute!important;inset:0!important;height:100dvh!important}#app{position:fixed!important;inset:0!important;height:100dvh!important}#scene .scene-bg{display:block!important;opacity:1!important;visibility:visible!important;z-index:0!important}#scene .char-wrap{display:block!important;opacity:1!important;visibility:visible!important;z-index:2!important}#scene #char-gl{opacity:1!important;visibility:visible!important}#scene .char-wrap{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;transform:none!important;filter:none!important}#scene .char-img{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;filter:none!important}#scene .scene-glow,#scene .wing-glow,#scene .scene-vignette,#scene .hug-glow{display:none!important;opacity:0!important;background:none!important;box-shadow:none!important}#scene .particles,#scene .fx-layer{background:transparent!important;z-index:6!important;pointer-events:none!important}#scene .char-wrap{z-index:5!important}</style>
+<script>try{Object.keys(localStorage).filter(function(k){return /companion.*(mode|live2d|distance)/i.test(k)}).forEach(function(k){localStorage.removeItem(k)})}catch(e){}</script>
+<link rel="stylesheet" href="/styles.css?v=78">
+</head>
+<body>
+
+<!-- PIN login -->
+<div id="login" class="overlay hidden">
+  <img class="login-bg" src="/assets/hi/master.webp" alt="" aria-hidden="true">
+  <div class="login-card">
+    <img src="/assets/hi/master.webp" alt="__COMPANION_NAME__" class="login-avatar">
+    <h1>__COMPANION_NAME__</h1>
+    <p class="muted">主人，入 PIN 先入得嚟㗎。</p>
+    <input id="pin" type="password" inputmode="numeric" autocomplete="current-password"
+           placeholder="PIN" aria-label="PIN">
+    <button id="login-btn" class="primary">入去陪我</button>
+    <p id="login-error" class="error hidden">PIN 唔啱，再試下啦。</p>
+  </div>
+</div>
+
+<div id="app" class="hidden">
+  <!-- Immersive scene: Companion IS the screen -->
+  <div id="scene" class="scene emotion-neutral">
+    <img id="scene-bg" class="scene-bg" src="/assets/bedroom-bg.webp?v=48" alt="" aria-hidden="true">
+    <div id="char-wrap" class="char-wrap">
+      <div id="gl-wrap" class="gl-wrap">
+        <canvas id="char-gl" aria-label="__COMPANION_NAME__"></canvas>
+        <img id="char-fallback" class="char-img" src="/assets/hi/master.webp" alt="__COMPANION_NAME__" draggable="false">
+      </div>
+    </div>
+    <div class="scene-glow" aria-hidden="true"></div>
+    <div class="wing-glow" aria-hidden="true"></div>
+    <div id="particles" class="particles" aria-hidden="true"></div>
+    <div class="scene-vignette" aria-hidden="true"></div>
+    <div id="hug-glow" class="hug-glow" aria-hidden="true"></div>
+    <div id="fx-layer" class="fx-layer" aria-hidden="true"></div>
+    <video id="sex-video" class="sex-video hidden" muted playsinline loop preload="auto" aria-label="性愛模式"></video>
+    <button id="sex-exit" class="sex-exit hidden" aria-label="退出性愛模式">✕ 退出</button>
+    <button id="sex-chat-toggle" class="sex-chat-toggle hidden" type="button" aria-label="隱藏聊天欄" aria-pressed="false" title="隱藏／顯示聊天欄"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8A2.5 2.5 0 0 1 17.5 16H9l-5 4v-4.5A2.5 2.5 0 0 1 4 13.5v-8Z"/><path class="sex-chat-slash" d="M4 4l16 16"/></svg></button>
+  </div>
+
+  <!-- Top bar over scene -->
+  <header class="top-bar">
+    <span class="stage-name">__COMPANION_NAME__</span>
+    <span id="emotion-label" class="emotion-label">等緊你</span>
+    <span id="unread-badge" class="badge hidden">0</span>
+    <button id="outfit-btn" class="outfit-btn" aria-label="換衣">換衣</button>
+    <button id="recall-btn" class="outfit-btn" aria-label="回想模式">回想</button>
+    <button id="history-btn" class="icon-btn" aria-label="對話紀錄">☰</button>
+    <button id="settings-btn" class="icon-btn" aria-label="設定">⚙</button>
+  </header>
+
+  <!-- v53 mini toy interaction buttons, right edge vertical -->
+  <nav id="toy-bar" class="toy-bar" aria-label="同__COMPANION_NAME__互動">
+    <button class="toy-btn" data-toy="egg" aria-label="震蛋"><span class="toy-icon">◉</span><span class="toy-label">震蛋</span></button>
+    <button class="toy-btn" data-toy="wand" aria-label="自慰器"><span class="toy-icon">♡</span><span class="toy-label">自慰器</span></button>
+    <button class="toy-btn" data-toy="whip" aria-label="皮鞭"><span class="toy-icon">〰</span><span class="toy-label">皮鞭</span></button>
+    <button class="toy-btn" data-toy="mouth" aria-label="嘴巴"><span class="toy-icon"><svg class="lips-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9.1C10.7 7.3 8.7 6.2 6.6 6.7 4.6 7.2 3 9 1.8 10.8c1.5 3.4 4.9 6.4 10.2 6.4s8.7-3 10.2-6.4C21 9 19.4 7.2 17.4 6.7c-2.1-.5-4.1.6-5.4 2.4Z"/><path class="lips-line" d="M3.2 11.2c2.8 1 5.8 1.5 8.8 1.5s6-.5 8.8-1.5"/></svg></span><span class="toy-label">嘴巴</span></button>
+    <button class="toy-btn" data-toy="finger" aria-label="手指"><span class="toy-icon">☝</span><span class="toy-label">手指</span></button>
+  </nav>
+
+  <!-- Visual-novel dialogue box: latest Companion line -->
+  <section id="dialogue" class="dialogue" aria-live="polite">
+    <span class="dialogue-name">__COMPANION_NAME__</span>
+    <p id="last-user-line" class="last-user-line hidden"></p>
+    <p id="dialogue-text" class="dialogue-text">老公，你嚟啦……人哋等咗你好耐。</p>
+    <div id="typing" class="typing hidden"><span></span><span></span><span></span></div>
+  </section>
+
+  <!-- Polaroid media card floating over scene -->
+  <div id="polaroid" class="polaroid hidden" role="dialog" aria-label="__COMPANION_NAME__傳嚟嘅相">
+    <div class="polaroid-card">
+      <div id="polaroid-media"></div>
+      <p id="polaroid-caption" class="polaroid-caption"></p>
+      <div id="polaroid-actions" class="media-actions"></div>
+      <button id="polaroid-close" class="icon-btn polaroid-close" aria-label="收起">✕</button>
+    </div>
+  </div>
+
+  <!-- Fullscreen media viewer -->
+  <div id="viewer" class="viewer hidden" role="dialog" aria-label="放大查看">
+    <div id="viewer-stage" class="viewer-stage"></div>
+    <div class="viewer-bar">
+      <button id="viewer-zoom-out" class="icon-btn" aria-label="縮小">－</button>
+      <button id="viewer-zoom-in" class="icon-btn" aria-label="放大">＋</button>
+      <button id="viewer-download" class="media-btn">下載</button>
+      <button id="viewer-close" class="icon-btn" aria-label="關閉">✕</button>
+    </div>
+  </div>
+
+  <!-- History sheet -->
+  <div id="history-sheet" class="history-sheet" aria-hidden="true">
+    <div id="history-handle" class="history-handle"><span></span></div>
+    <main id="timeline" aria-live="polite"></main>
+  </div>
+  <div id="history-backdrop" class="backdrop hidden"></div>
+
+  <!-- Composer -->
+  <footer class="composer">
+    <textarea id="composer-input" rows="1" placeholder="同__COMPANION_NAME__講嘢… **動作**；/clear 清除對話" aria-label="訊息"></textarea>
+    <button id="send-btn" class="primary">傳送</button>
+  </footer>
+</div>
+
+<!-- Settings drawer -->
+<div id="drawer" class="drawer hidden">
+  <div class="drawer-head">
+    <h2>設定</h2>
+    <button id="drawer-close" class="icon-btn" aria-label="關閉">✕</button>
+  </div>
+  <section>
+    <h3>狀態</h3>
+    <div id="status-box" class="status-box muted">載入中…</div>
+  </section>
+  <section>
+    <h3>__COMPANION_NAME__記得嘅事</h3>
+    <ul id="facts-list" class="facts-list"></ul>
+    <div class="row">
+      <input id="fact-input" type="text" placeholder="加一件事俾佢記住" maxlength="300">
+      <button id="fact-add" class="primary small">加入</button>
+    </div>
+  </section>
+  <section>
+    <h3>資料</h3>
+    <button id="export-btn" class="ghost">匯出全部紀錄（JSON）</button>
+    <button id="wipe-btn" class="danger">刪除全部資料</button>
+    <button id="logout-btn" class="ghost">登出</button>
+  </section>
+</div>
+<div id="drawer-backdrop" class="backdrop hidden"></div>
+
+<div id="toast" class="toast hidden">
+  <span id="toast-text"></span>
+  <button id="toast-retry" class="small primary hidden">重試</button>
+</div>
+
+  <div id="recall-gallery" class="recall-gallery hidden" role="dialog" aria-label="回想模式">
+    <div class="recall-head"><span>回想模式</span><button id="recall-close" class="icon-btn" aria-label="關閉回想">✕</button></div>
+    <div id="recall-grid" class="recall-grid"></div>
+  </div>
+<script src="/app.js?v=78"></script>
+</body>
+</html>

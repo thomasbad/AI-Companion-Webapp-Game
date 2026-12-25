@@ -1,0 +1,7 @@
+config.json
+wrangler.toml
+public/manifest.webmanifest
+src/character.js
+src/static.js
+__pycache__/
+.dev.vars

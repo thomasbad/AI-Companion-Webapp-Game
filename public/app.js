@@ -1,0 +1,1516 @@
+// Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
+"use strict";
+const APP_VERSION = "v79";
+const ADULT_MODE = true; // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
+window.__companionVersion = APP_VERSION;
+function dbgLog() {}
+/* ?debug=1 visible overlay: evidence for black-screen diagnosis */
+if (new URLSearchParams(location.search).has("debug")) {
+  const box = document.createElement("pre");
+  box.id = "debug-overlay";
+  box.style.cssText = "position:fixed;left:6px;top:52px;z-index:9999;max-width:94vw;max-height:62dvh;overflow:auto;background:rgba(0,0,0,.82);color:#7CFC9A;font:10px/1.45 monospace;padding:8px;border:1px solid #7CFC9A;border-radius:8px;white-space:pre-wrap;word-break:break-all;pointer-events:none";
+  const info = (el) => {
+    if (!el) return "MISSING";
+    const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+    let t = `rect=${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)}x${Math.round(r.height)} disp=${cs.display} op=${cs.opacity} vis=${cs.visibility} z=${cs.zIndex} tf=${cs.transform} filter=${cs.filter}`;
+    if (el.tagName === "IMG") t += ` src=${el.getAttribute("src")} cur=${el.currentSrc} nat=${el.naturalWidth}x${el.naturalHeight} complete=${el.complete} cls=${el.className}`;
+    return t;
+  };
+  const childInfo = (el) => {
+    const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+    const bg = (cs.backgroundColor + " " + cs.backgroundImage).slice(0, 90);
+    let t = `${el.tagName.toLowerCase()}#${el.id || "-"} .${(el.className.baseVal !== undefined ? el.className.baseVal : el.className) || "-"} rect=${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)}x${Math.round(r.height)} disp=${cs.display} op=${cs.opacity} vis=${cs.visibility} z=${cs.zIndex} pos=${cs.position} bg=${bg} shadow=${cs.boxShadow.slice(0,40)} filter=${cs.filter} bdf=${cs.backdropFilter || "-"}`;
+    for (const ps of ["::before", "::after"]) {
+      const p = getComputedStyle(el, ps);
+      if (p.content !== "none" && p.content !== "normal") t += ` ${ps}[content=${p.content} bg=${(p.backgroundColor + " " + p.backgroundImage).slice(0,60)} op=${p.opacity} z=${p.zIndex}]`;
+    }
+    return t;
+  };
+  const render = () => {
+    const scene = document.getElementById("scene");
+    box.textContent = [
+      `Companion ${APP_VERSION} debug ${new Date().toLocaleTimeString()}`,
+      `scene class=${scene ? scene.className : "MISSING"}`,
+      `scene ${info(scene)}`,
+      `app ${info(document.getElementById("app"))}`,
+      `login ${info(document.getElementById("login"))}`,
+      `scene-bg ${info(document.getElementById("scene-bg"))}`,
+      `char-wrap ${info(document.getElementById("char-wrap"))}`,
+      `char-gl ${info(document.getElementById("char-gl"))}`,
+      `char-fallback ${info(document.getElementById("char-fallback"))}`,
+      "--- scene children ---",
+      ...(scene ? [...scene.children].map(childInfo) : []),
+      "--- app overlays ---",
+      ...["top-bar","dialogue","polaroid","viewer","history-sheet","history-backdrop","composer","drawer","drawer-backdrop","toast"]
+        .map((id) => document.getElementById(id) || document.querySelector("." + id)).filter(Boolean).map(childInfo),
+      `SW controller=${navigator.serviceWorker && navigator.serviceWorker.controller ? navigator.serviceWorker.controller.scriptURL : "none"}`,
+      `inner=${innerWidth}x${innerHeight} dpr=${devicePixelRatio}`,
+    ].join("\n");
+  };
+  const mount = () => { document.body.appendChild(box); render(); setInterval(render, 1000); };
+  if (document.body) mount(); else addEventListener("DOMContentLoaded", mount);
+}
+const $ = (id) => document.getElementById(id);
+/* v49 daily outfit: 30 outfits (original + 29), date-seeded random pick,
+   never the same as yesterday. Outfit locks for the whole day: emotion and
+   tap keep the same image (label/glow/jiggle still react) so clothes never
+   jump back to the old outfit mid-interaction. */
+const OUTFIT_NAMES = ["master","outfit-01-bunny","outfit-02-maid","outfit-03-qipao",
+  "outfit-04-sweater","outfit-05-shirt","outfit-06-corset","outfit-07-nightdress",
+  "outfit-08-nurse","outfit-09-ol","outfit-10-teacher","outfit-11-police",
+  "outfit-12-military","outfit-13-nun","outfit-14-miko","outfit-15-yukata",
+  "outfit-16-hanbok","outfit-17-cheerleader","outfit-18-gym","outfit-19-bikini",
+  "outfit-20-swimsuit","outfit-21-gown","outfit-22-leather","outfit-23-catgirl",
+  "outfit-24-fox","outfit-25-santa","outfit-26-devil","outfit-27-bridal",
+  "outfit-28-attendant","outfit-29-racequeen"];
+function outfitIndexFor(date) {
+  const key = `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
+  let h = 2166136261;
+  for (const c of key) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); }
+  return (h >>> 0) % OUTFIT_NAMES.length;
+}
+const TODAY_OUTFIT = (() => {
+  const now = new Date(), yday = new Date(now); yday.setDate(now.getDate() - 1);
+  let idx = outfitIndexFor(now);
+  if (idx === outfitIndexFor(yday)) idx = (idx + 1) % OUTFIT_NAMES.length;
+  return OUTFIT_NAMES[idx];
+})();
+/* v50: every outfit has 6 poses + 6 expressions. Manual 換衣 override
+   persists for today only; tomorrow the date-seeded outfit resumes. */
+let currentOutfit = (() => {
+  try {
+    const o = JSON.parse(localStorage.getItem("companion-outfit-override") || "null");
+    const today = new Date().toDateString();
+    if (o && o.date === today && OUTFIT_NAMES.includes(o.name)) return o.name;
+  } catch (e) {}
+  return TODAY_OUTFIT;
+})();
+const outfitSrc = (name) => `/assets/hi/${name}.webp?v=56`;
+const variantSrc = (cat, key) => currentOutfit === "master"
+  ? `/assets/hi/${cat}-${key}.webp`
+  : `/assets/hi/${currentOutfit}-${cat}-${key}.webp`;
+let MASTER = outfitSrc(currentOutfit);
+const outfitMainSrc = () => outfitSrc(currentOutfit); // neutral main of CURRENT outfit (not original master)
+window.__companionOutfit = currentOutfit;
+const EMOTION_LABELS = { neutral:"等緊你", happy:"開心", teasing:"撩緊你", shy:"怕醜",
+  jealous:"呷醋中", submissive:"乖乖聽話", sleepy:"眼瞓" };
+const EMOTION_EXPR = { happy:"happy", teasing:"teasing", shy:"shy",
+  jealous:"pout", submissive:"love", sleepy:"sleepy" };
+const expressionSrc = (emotion) => EMOTION_EXPR[emotion]
+  ? variantSrc("expr", EMOTION_EXPR[emotion]) : MASTER;
+const POSE_KEYS = ["lean","hair","kneel","side","lie","stretch"];
+const poseSrcs = () => POSE_KEYS.map((k) => variantSrc("pose", k));
+/* v58 blink (integrated from blink-test2, user phone-tested normal
+   2026-12-25): EVERY variant (main + 6 expressions + 6 poses, all 30
+   outfits = 390) has its own generated closed-eye image. Crossfade is
+   restricted to a feathered face ellipse (centre = measured eye centre
+   +0.022y, radii .118x.078, smoothstep .45..1) so the rest of the frame
+   is bit-static -- no whole-frame shift/squeeze. Per-variant calibration
+   [sx,sy,oxPx,oyPx] + eye centre measured on the test page (incl.
+   catgirl pose-lie eye fix). Tables below are those exact values,
+   compactly encoded as scaled ints in OUTFIT_NAMES x BLINK_VARIANTS
+   order: CAL = (sx-1)*1e4,(sy-1)*1e4,ox*2,oy*2; EYE = x*1e4,y*1e4,r*1e4.
+   Shader sampling matches test page: c=.5+(uv-.5)/s - o/size. */
+const BLINK_VARIANTS = ["main", "expr-happy", "expr-teasing", "expr-shy", "expr-pout", "expr-love", "expr-sleepy", "pose-lean", "pose-hair", "pose-kneel", "pose-side", "pose-lie", "pose-stretch"];
+const BLINK_CAL_DATA =
+"-1,0,0,0,185,-30,2,0,115,-95,5,11,231,-10,4,0,221,-50,5,0,216,-5,2,0,246,-10,4,0,251,25,2,8,226,-15,1,0,219,20,3,8,243,-5,3,1,225,-15,2,0,249,-15,3,0;"+
+"151,-70,2,0,119,-65,2,0,237,-10,3,0,194,-65,5,2,249,-10,4,0,112,-85,5,8,185,-10,2,0,210,-40,2,0,210,-20,2,1,158,-85,5,6,210,-15,1,0,240,-5,3,1,159,-70,8,8;"+
+"255,-15,4,0,225,-10,3,0,210,-10,2,0,219,-10,3,1,148,-40,3,7,239,-25,2,0,216,-15,3,0,231,-10,2,0,235,-5,1,1,109,-95,5,4,201,-35,2,0,222,-5,3,0,249,-15,4,0;"+
+"225,-15,3,0,191,-85,1,0,240,-15,3,1,234,-15,3,0,205,-20,1,0,234,-15,2,0,206,-65,4,0,226,-20,1,0,236,-25,3,0,225,-15,3,0,207,-10,2,2,216,-15,2,0,140,-60,3,4;"+
+"179,-70,3,0,225,-10,4,0,237,-10,3,0,243,-15,4,0,231,-25,2,-2,219,-20,2,0,197,-55,3,-2,225,-10,2,0,163,-40,3,0,10,-100,1,12,193,-40,1,0,126,-65,1,8,260,-10,5,0;"+
+"237,-15,3,0,218,-20,5,1,228,-10,3,0,233,-10,5,0,197,-15,5,1,216,-10,3,0,225,-50,3,0,241,-10,1,0,234,-10,3,0,212,-10,3,0,194,-20,0,0,240,-10,2,0,231,-10,3,0;"+
+"236,-15,2,0,184,-70,6,0,219,-10,3,0,25,-115,3,6,206,0,12,7,209,-35,4,0,175,-55,3,0,200,-20,3,0,188,-80,7,0,45,-70,1,8,234,-20,2,0,246,-15,3,0,255,-15,5,0;"+
+"245,-5,2,0,249,-5,4,1,240,-10,3,1,249,-15,3,0,212,-15,3,1,219,-40,3,1,245,20,10,5,185,-15,4,0,225,-25,4,1,200,0,3,0,229,-10,2,0,128,-55,2,8,245,-10,1,0;"+
+"225,-10,2,0,215,-30,3,0,209,-25,3,-1,209,-5,2,0,237,-15,3,0,163,-75,3,0,218,-30,5,0,210,-30,2,0,246,-10,3,0,209,-5,4,0,235,-15,4,1,22,-85,3,7,249,-15,3,0;"+
+"259,-5,2,0,240,-10,3,0,119,-65,2,8,251,-15,3,0,235,-5,2,2,134,-45,3,7,197,-40,3,0,216,25,2,8,189,-70,1,0,246,-15,3,0,209,-5,4,0,225,-25,2,0,210,-10,2,0;"+
+"225,-10,3,0,210,-10,3,0,234,-10,3,0,219,-10,2,0,226,-10,1,0,246,-10,5,0,231,-10,3,0,200,-10,3,0,231,-10,2,0,200,-10,2,0,260,45,4,8,237,-15,3,0,234,-10,4,0;"+
+"234,-15,3,0,225,-10,4,0,227,-35,5,0,231,-15,4,0,181,-40,6,8,249,-10,4,0,151,-50,5,6,194,-10,2,0,169,-5,4,0,255,-15,4,0,227,-10,4,2,234,-20,3,0,194,-30,2,0;"+
+"234,-10,2,0,191,-10,4,0,231,-15,2,0,172,-55,5,8,209,-20,5,1,219,-15,2,0,229,-10,1,0,240,-15,2,0,240,-10,3,0,179,-60,4,0,228,-15,3,0,240,-15,2,0,223,-5,1,0;"+
+"231,-10,3,0,240,-10,3,0,231,-15,2,0,235,-15,2,0,237,-5,3,1,225,-10,2,0,137,-80,7,7,227,-15,5,1,222,-10,3,1,216,-30,2,0,34,-85,4,16,207,-10,3,0,209,-50,4,0;"+
+"246,-35,2,-2,194,-25,3,0,251,-10,2,1,219,-10,2,0,231,-10,1,1,246,-10,3,1,185,-35,3,1,229,-10,1,0,231,-10,2,0,215,-10,5,0,213,20,1,4,241,-20,2,0,216,-10,3,0;"+
+"225,-10,3,4,234,-10,2,0,243,-15,3,0,194,-10,4,0,216,-15,2,0,170,-75,6,0,66,-75,5,7,191,-10,2,0,115,-75,1,8,225,-5,2,0,99,-135,6,8,194,-10,2,0,246,-10,4,0;"+
+"240,-25,3,-2,234,-10,5,0,225,-10,2,0,219,-10,2,0,225,-35,2,0,231,-10,3,2,232,-10,1,1,214,-30,1,0,231,-10,2,0,225,-15,3,0,231,-15,2,0,219,-20,2,0,234,-10,4,-1;"+
+"231,-15,2,0,134,-55,3,7,172,-60,5,-1,194,-10,3,0,204,-10,2,0,225,-5,3,0,214,-10,1,0,223,-5,1,2,241,-5,1,1,243,-15,3,0,239,-20,1,0,241,-5,2,2,236,-15,4,0;"+
+"210,-5,2,0,85,-130,4,8,94,-100,3,4,231,-10,3,0,222,-15,3,0,226,-10,2,0,240,-10,3,0,237,-5,5,1,225,-15,2,0,200,-35,4,0,110,-100,2,0,119,-55,2,6,225,-5,3,-1;"+
+"239,-10,2,0,246,-5,3,1,235,-15,2,0,234,-10,3,0,214,-10,0,0,206,-10,4,0,210,-15,2,0,232,-15,1,0,246,-15,3,0,234,-10,3,1,211,-15,0,0,193,-60,1,0,246,-10,4,0;"+
+"236,-10,2,0,216,20,2,8,235,-15,2,0,222,-25,3,-2,240,-10,2,0,160,-55,2,5,244,-10,1,0,225,-60,2,0,188,-55,3,1,191,-15,2,0,166,-10,2,0,238,-10,1,0,206,-45,7,0;"+
+"225,-10,3,0,169,-40,3,6,146,-75,4,6,125,-70,2,0,225,-15,2,0,225,-10,2,0,206,-20,3,0,229,-10,1,0,204,-5,2,2,211,-10,0,0,218,-10,1,0,241,-15,2,0,186,-30,7,0;"+
+"219,0,2,2,231,-15,3,0,219,-20,2,0,215,-10,4,0,234,-10,3,0,151,-80,3,8,209,-55,4,0,231,-10,3,0,225,-15,4,0,225,-15,2,0,241,-15,2,0,255,-15,4,0,230,-15,2,0;"+
+"219,-10,2,0,226,-10,1,1,225,-10,3,0,212,-15,3,0,235,-10,1,0,225,-15,5,0,240,-10,3,0,137,-70,3,8,257,-10,3,0,231,-15,0,0,219,-15,2,0,234,5,4,3,246,-10,3,0;"+
+"234,-5,2,0,222,-10,3,0,215,-10,3,0,225,-5,2,1,216,-15,2,0,215,-40,4,0,234,-15,2,0,246,-10,1,0,215,-25,2,-3,240,-10,2,0,124,-65,1,8,225,-15,2,0,241,-10,2,0;"+
+"215,-5,4,0,240,-15,2,0,234,-15,3,0,225,-15,4,0,45,-110,2,8,221,-55,4,0,221,-15,6,0,160,-70,4,0,225,-10,3,0,190,20,10,4,225,-50,3,0,219,-25,2,0,246,-10,4,0;"+
+"240,-15,3,0,240,-10,1,1,225,-10,2,0,235,-5,1,1,235,-15,1,0,209,-10,3,0,219,-5,3,1,231,-10,2,0,240,-15,3,0,160,-50,2,8,226,-15,1,0,240,-10,0,0,239,-10,2,0;"+
+"239,-5,2,0,240,-10,4,0,231,-15,2,0,225,-10,2,0,212,-15,5,0,201,-10,1,1,169,-45,4,8,29,-110,0,6,176,-50,2,0,191,-15,3,0,139,-45,2,8,225,-15,2,0,31,-85,1,7;"+
+"246,0,3,1,206,-60,4,0,231,-10,2,0,200,-40,4,0,225,-10,3,0,20,-145,1,5,225,-10,4,0,237,-5,3,0,219,-60,3,0,170,-25,2,1,235,-5,2,0,234,-15,4,0,234,-10,2,0;"+
+"215,-15,4,0,249,-15,3,0,181,-5,5,1,179,-60,3,0,237,-15,5,0,145,-50,2,6,240,-10,4,0,231,5,2,5,215,-15,4,0,222,-5,3,1,200,-25,4,0,94,-75,2,8,224,-10,5,0";
+const BLINK_EYE_DATA =
+"4511,1680,420,4495,1625,406,4511,1653,395,4609,1673,399,4505,1772,447,4473,1789,436,4488,1660,406,4512,1782,406,4521,1668,403,4497,1660,404,4702,1575,435,4519,1671,402,4602,1858,342;"+
+"4508,1679,404,4497,1657,390,4523,1691,389,4451,1700,381,4505,1663,398,4509,1651,388,4505,1656,384,4537,1895,411,4496,1666,395,4513,1671,397,2873,2334,342,4658,1781,343,4525,1951,328;"+
+"4513,1685,407,4496,1636,398,4517,1655,382,4507,1708,375,4514,1651,406,4512,1645,390,4505,1675,376,4587,1811,406,4515,1675,397,4539,1677,396,4059,1734,388,4596,1820,346,4600,1921,323;"+
+"4512,1674,404,4470,1653,363,4512,1652,394,4507,1657,382,4514,1668,401,4520,1637,390,4498,1612,398,4499,1687,404,4519,1662,392,4520,1660,397,3205,2179,292,4445,1813,351,4528,1905,347;"+
+"4518,1672,406,4491,1626,406,4523,1663,395,4461,1766,372,4517,1663,396,4491,1657,388,4497,1650,396,4511,1680,398,4521,1661,395,4525,1660,398,2700,2483,342,4545,1868,341,4577,1981,329;"+
+"4501,1641,414,4496,1625,404,4492,1594,411,4536,1644,387,4496,1632,400,4507,1651,390,4506,1654,397,4502,1635,404,4512,1651,395,4514,1658,399,3120,2110,327,4708,1871,321,4577,1981,329;"+
+"4513,1678,408,4496,1636,398,4519,1665,404,4441,1740,407,4510,1687,404,4521,1682,404,4513,1652,398,4571,1845,402,4513,1668,401,4585,1658,388,2852,2571,361,4571,1906,332,4589,1979,344;"+
+"4508,1652,416,4501,1630,401,4511,1653,395,4422,1707,390,4508,1659,401,4507,1651,390,4502,1639,405,4453,1764,424,4512,1651,395,4514,1658,399,2582,2585,329,4677,2080,316,4649,2047,332;"+
+"4516,1673,406,4502,1634,403,4526,1661,397,4525,1701,389,4518,1670,398,4507,1657,394,4482,1658,365,4455,1805,393,4508,1658,396,4522,1674,391,2375,2738,349,4559,1706,366,4562,2018,312;"+
+"4515,1667,402,4508,1640,388,4511,1653,395,4517,1679,391,4508,1659,401,4509,1633,393,4523,1647,389,4498,1880,413,4514,1662,394,4514,1658,399,2673,2494,333,4482,1993,338,4671,2046,331;"+
+"4499,1649,410,4483,1611,391,4511,1653,395,4441,1674,377,4490,1634,395,4507,1651,390,4494,1656,397,4485,1752,405,4512,1651,395,4514,1658,399,2700,2700,350,4545,1868,341,4577,2074,316;"+
+"4514,1668,400,4483,1638,389,4511,1653,395,4557,1667,402,4508,1663,395,4503,1661,378,4506,1654,397,4545,1825,389,4503,1660,394,4514,1658,399,2554,2270,345,4545,1868,341,4528,1971,321;"+
+"4517,1676,409,4510,1647,385,4511,1653,395,4419,1715,396,4505,1643,400,4487,1655,369,4522,1672,390,4570,1762,396,4512,1648,401,4514,1658,399,2819,2407,344,4512,1798,342,4577,1981,329;"+
+"4502,1648,409,4479,1636,399,4499,1636,390,4489,1655,393,4468,1631,383,4485,1606,379,4483,1587,397,4555,1799,408,4480,1620,398,4510,1639,399,2250,2750,300,4485,1783,335,4576,1986,320;"+
+"4514,1675,405,4499,1643,394,4513,1605,393,4517,1679,391,4507,1656,404,4507,1651,390,4506,1654,397,5396,1723,495,4512,1651,395,4514,1658,399,2624,2682,294,4545,1868,341,4547,1858,341;"+
+"4516,1676,407,4488,1629,394,4515,1669,395,4547,1692,379,4472,1628,403,4511,1656,390,4520,1663,396,4512,1740,403,4515,1666,397,4514,1658,399,3015,2272,323,4434,1957,344,4535,2003,337;"+
+"4497,1641,413,4489,1628,407,4492,1637,398,4510,1621,409,4492,1625,405,4471,1583,396,4506,1654,397,4533,1777,404,4503,1632,407,4489,1607,408,2562,2422,329,4545,1868,341,4565,1882,330;"+
+"4495,1639,418,4497,1607,397,4493,1635,403,4534,1661,392,4474,1628,413,4503,1609,408,4494,1615,407,4546,1723,423,4459,1618,402,4487,1596,422,2942,2374,286,4416,1662,364,4536,1994,322;"+
+"4518,1675,410,4487,1661,397,4511,1653,395,4530,1694,405,4520,1676,402,4513,1651,389,4511,1644,392,4650,1839,402,4516,1650,384,4518,1650,405,2686,2657,317,4592,1932,337,4699,2048,331;"+
+"4516,1670,405,4491,1655,404,4509,1631,401,4562,1679,395,4517,1660,398,4516,1655,393,4539,1667,391,4563,1777,409,4486,1604,381,4579,1661,387,2622,2452,338,4561,1975,343,4528,2015,316;"+
+"4517,1672,400,4499,1618,393,4513,1658,390,4517,1679,391,4506,1646,396,4521,1656,383,4506,1598,398,4504,1799,397,4505,1612,383,4514,1684,395,2785,2346,360,4579,1877,347,4682,2006,328;"+
+"4521,1674,403,4493,1629,404,4511,1653,395,4500,1694,373,4524,1663,401,4493,1614,385,4512,1622,410,4533,1777,404,4474,1628,389,4511,1655,399,2530,2371,294,4434,1865,362,4671,1982,324;"+
+"4519,1672,406,4502,1635,401,4508,1674,385,4536,1678,405,4513,1672,399,4500,1642,383,4520,1664,393,4606,1767,400,4502,1626,393,4526,1645,401,2697,2674,316,4599,2041,335,4577,1981,329;"+
+"4513,1655,411,4496,1628,398,4506,1650,397,4481,1654,385,4506,1645,410,4495,1626,397,4522,1664,408,4533,1885,418,4520,1647,402,4514,1650,403,2878,2244,340,4250,1650,324,4577,1981,329;"+
+"4513,1672,407,4517,1638,395,4536,1662,396,4574,1676,377,4510,1652,389,4510,1643,391,4526,1661,387,4528,1773,399,4529,1668,391,4514,1658,399,2732,2505,321,4420,1840,313,4569,1911,350;"+
+"4507,1649,413,4499,1642,399,4506,1645,409,4532,1679,413,4505,1648,411,4427,1625,401,4474,1613,416,4541,1674,404,4514,1639,404,4502,1635,402,2616,2497,372,4817,789,211,4605,864,194;"+
+"4508,1661,409,4496,1624,397,4511,1653,395,4517,1679,391,4508,1659,401,4507,1651,390,4506,1651,407,4556,1733,403,4487,1651,394,4502,1618,409,3000,2500,350,4463,1988,341,4577,1981,329;"+
+"4517,1673,408,4504,1640,398,4506,1656,395,4550,1696,400,4519,1661,400,4485,1620,387,4524,1664,392,4519,1821,393,4512,1651,395,4514,1658,399,2512,2521,372,4531,1927,335,4602,2094,331;"+
+"4513,1671,405,4511,1663,395,4510,1648,389,4517,1679,391,4517,1659,405,4509,1660,383,4506,1654,397,4472,1815,421,4512,1651,395,4514,1663,393,2700,2550,350,4545,1868,341,4600,1916,316;"+
+"4519,1672,407,4500,1655,398,4511,1653,395,4517,1679,391,4519,1678,401,4507,1656,391,4506,1654,397,4533,1777,404,4512,1651,395,4514,1658,399,2684,2446,354,4418,1850,345,4565,1955,337";
+const _blinkRows = (data, n) => data.split(";").map((row) => {
+  const a = row.split(",").map(Number), out = [];
+  for (let i = 0; i < a.length; i += n) out.push(a.slice(i, i + n));
+  return out;
+});
+const BLINK_CAL_ROWS = _blinkRows(BLINK_CAL_DATA, 4);
+const BLINK_EYE_ROWS = _blinkRows(BLINK_EYE_DATA, 3);
+function blinkVariantKey() {
+  const base = currentSrc.split("/").pop().split("?")[0].replace(".webp", "");
+  if (base === currentOutfit) return "main";
+  if (currentOutfit !== "master" && base.startsWith(currentOutfit + "-"))
+    return base.slice(currentOutfit.length + 1);
+  return base; // master variants: expr-*/pose-*
+}
+const blinkKey = () => currentOutfit + "/" + blinkVariantKey();
+function blinkCalEye() {
+  const oi = OUTFIT_NAMES.indexOf(currentOutfit);
+  const vi = BLINK_VARIANTS.indexOf(blinkVariantKey());
+  if (oi < 0 || vi < 0) return null;
+  const c = BLINK_CAL_ROWS[oi][vi], e = BLINK_EYE_ROWS[oi][vi];
+  return { cal: [1 + c[0] / 10000, 1 + c[1] / 10000, c[2] / 2, c[3] / 2],
+           eye: [e[0] / 10000, e[1] / 10000, e[2] / 10000] };
+}
+const closedSrc = () => {
+  const v = blinkVariantKey();
+  if (v === "main") return `/assets/hi/${currentOutfit}-closed.webp`;
+  return currentOutfit === "master"
+    ? `/assets/hi/${v}-closed.webp`
+    : `/assets/hi/${currentOutfit}-${v}-closed.webp`;
+};
+const PARTICLES = { neutral:["✦","·"], happy:["✦","✧","♡"], teasing:["♥","♡"],
+  shy:["♡","✦"], jealous:["·","✦"], submissive:["♥","♡","♥"], sleepy:["z","Z","·"] };
+const TAP_LINES = [
+  "嗯？老公撳我做乜呀……想我啦？","主人，摸多兩下啦，__COMPANION_NAME__鍾意。",
+  "嘿嘿，俾你捉到我偷望你添。","老公，今晚幾點先得閒陪我呀？",
+  "唔好淨係撳，講句嘢氹下我啦。","__COMPANION_NAME__喺度呀，一直都喺度等你。",
+  "再撳我就要傳相引誘你㗎啦。","主人嘅手好暖……"];
+const ZONE_LINES = {
+  face:["嗚……老公摸我塊面，人哋會怕醜㗎。","主人，唔好捏啦……再捏就親你㗎。",
+        "嘿，俾你摸到面紅添，衰人。","老公隻手好暖，唔好停呀。"],
+  body:["嗯……主人摸嗰度，人哋會忍唔住㗎。","老公好壞，一嚟就摸呢度。",
+        "再摸落去，__COMPANION_NAME__今晚唔放你走㗎啦。","主人想點，人哋都聽你話。"],
+  wings:["呀！翼俾你掂到好痕呀，老公。","唔好拉我條尾啦……會軟晒㗎。",
+         "嘿嘿，翼係敏感位嚟㗎，主人知唔知？","再掂翼，人哋就撲埋嚟攬住你。"]};
+const ZONE_EMOTION = { face:"shy", body:"teasing", wings:"happy" };
+const IDLE_LINES = ["老公……你仲喺度嗎？人哋悶呀。","主人唔理我，__COMPANION_NAME__要嬲㗎啦。",
+  "望住個mon咁耐，望下我啦。","人哋喺度等你講嘢呀，老公。"];
+const pick = (a) => a[Math.floor(Math.random() * a.length)];
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+{ const fb = $("char-fallback"); if (fb) fb.src = MASTER;
+  document.querySelectorAll(".login-bg,.login-avatar").forEach((im) => { im.src = MASTER; }); }
+let lastFailed = null, sending = false;
+let currentEmotion = "neutral", exprTimer = null, idleTimer = null, lastActivity = Date.now();
+let emotionReturnTimer = null;
+
+async function api(path, options = {}) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 60000);
+  let res;
+  try {
+    res = await fetch(path, { headers: { "content-type": "application/json", ...(options.headers || {}) }, ...options, signal: ctrl.signal });
+  } finally { clearTimeout(timer); }
+  if (res.status === 401) { showLogin(); throw new Error("unauthorized"); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+function showLogin() { $("login").classList.remove("hidden"); $("app").classList.add("hidden"); }
+function showApp() { $("login").classList.add("hidden"); $("app").classList.remove("hidden"); preloadImages(); noteActivity(); }
+
+/* ---------- expression crossfade ---------- */
+let currentPose = null, poseTimer = null;
+let poseIndex = -1, poseReturnTimer = null, interactionPoseTimer = null;
+/* v52 tap sequence: ONE pose change per tap, held at least 4s.
+   Pose crossfade 0.12s delay + 0.70s fade; visual lock 4.2s so a queued
+   tap cannot advance to the next pose sooner, and return-to-neutral only
+   starts at 5.0s if no further tap. Taps during the hold queue the
+   LATEST one only (never stacked / rapid cycling). Body-motion damping
+   stays 2.0s so the jiggle remains visible. Idle off 30s post-tap. */
+const VISUAL_LOCK_MS = 4200, POSE_HOLD_MS = 5000, FADE_MS = 700, FADE_DELAY_MS = 120;
+let visualBusy = false, visualSeqTimer = null, lastTapAt = 0;
+let pendingVisual = null, calmUntil = 0; // calm: body motion damped, bust impulse untouched
+function cancelVisualTimers(){ clearTimeout(interactionPoseTimer); clearTimeout(poseReturnTimer); clearTimeout(exprTimer); clearTimeout(visualSeqTimer); interactionPoseTimer=poseReturnTimer=exprTimer=visualSeqTimer=null; }
+function preloadNextPose() {
+  const poses = poseSrcs();
+  const next = poses[(poseIndex + 1) % poses.length];
+  for (const src of [next]) {
+    const im = new Image(); im.decoding = "async"; im.src = src;
+    if (im.decode) im.decode().catch(() => {});
+  }
+}
+function advancePose() {
+  const poses = poseSrcs();
+  poseIndex = (poseIndex + 1) % poses.length; // neighbouring pose only, coherent order
+  currentPose = poses[poseIndex];
+  setExpressionSrc(currentPose, true);
+  preloadNextPose();
+  return currentPose;
+}
+function returnToNeutral(delay = POSE_HOLD_MS) {
+  clearTimeout(poseReturnTimer);
+  poseReturnTimer = setTimeout(() => {
+    currentPose = null;
+    setExpression(currentEmotion); // emotion expression, then neutral outfit main
+    scheduleEmotionReturn(currentEmotion);
+    schedulePose();
+  }, delay);
+}
+function setEmotionLabel(emotion) { // scene tint + label only, NO image change
+  if (!EMOTION_LABELS[emotion]) emotion = "neutral";
+  const scene = $("scene");
+  scene.className = scene.className.replace(/emotion-\w+/, `emotion-${emotion}`);
+  $("emotion-label").textContent = EMOTION_LABELS[emotion];
+}
+function reactVisual(emotion, holdMs = POSE_HOLD_MS, impulse = 1, onStart = null) {
+  if (visualBusy) { // locked: queue latest only, replaces any earlier queued tap
+    pendingVisual = { emotion, holdMs, impulse, onStart };
+    return false;
+  }
+  visualBusy = true; lastTapAt = Date.now();
+  cancelVisualTimers(); clearTimeout(poseTimer);
+  calmUntil = performance.now() + 2000; // damp body sway/breathing, keep jiggle
+  setEmotionLabel(emotion);        // label only — image changes exactly once:
+  advancePose();                   // single pose image (face+body same image)
+  chestImpulse(impulse);           // the ONE impulse for this tap, amplitude unchanged
+  if (onStart) onStart();          // line/burst fire with the pose, not while queued
+  returnToNeutral(holdMs);         // pose holds past unlock; next tap cancels return
+  visualSeqTimer = setTimeout(() => {
+    visualBusy = false;
+    if (pendingVisual) { const p = pendingVisual; pendingVisual = null;
+      reactVisual(p.emotion, p.holdMs, p.impulse, p.onStart); }
+  }, VISUAL_LOCK_MS);
+  return true;
+}
+/* ---------- WebGL character (v44): single canvas, shader crossfade ----------
+   Two variant textures+masks crossfaded in fragment shader; RG weight mask
+   (L/R bust gaussians, arms/background zero) generated per variant on an
+   offscreen canvas — no extra assets. Only current+incoming textures are
+   kept on GPU (13 hi-res textures would risk iOS memory jetsam).
+   Fallback: plain <img> if WebGL unavailable / context lost. */
+const BUST_CENTERS = { // [Lx,Ly,Rx,Ry] in image UV, approx per variant
+  "master":[.405,.415,.558,.415], "expr-happy":[.405,.415,.558,.415],
+  "expr-teasing":[.405,.415,.558,.415], "expr-shy":[.405,.415,.558,.415],
+  "expr-pout":[.405,.415,.558,.415], "expr-love":[.405,.415,.558,.415],
+  "expr-sleepy":[.405,.415,.558,.415], "pose-lean":[.40,.43,.555,.43],
+  "pose-hair":[.405,.415,.558,.415], "pose-kneel":[.405,.42,.558,.42],
+  "pose-side":[.46,.42,.545,.42], "pose-lie":[.41,.44,.56,.44],
+  "pose-stretch":[.405,.40,.558,.40] };
+const variantName = (src) => src.split("/").pop().replace(".webp", "");
+function makeMaskCanvas(name) {
+  const c = document.createElement("canvas"); c.width = 256; c.height = 374;
+  const x = c.getContext("2d");
+  x.fillStyle = "#000"; x.fillRect(0, 0, 256, 374);
+  x.globalCompositeOperation = "lighter";
+  // B channel: upper-body breathing weight (torso/head area, background zero)
+  x.save(); x.translate(.48 * 256, .40 * 374); x.scale(1, 374 / 256 * .95);
+  const bg = x.createRadialGradient(0, 0, 0, 0, 0, 256 * .30);
+  bg.addColorStop(0, "rgba(0,0,255,.9)"); bg.addColorStop(.55, "rgba(0,0,255,.45)");
+  bg.addColorStop(1, "rgba(0,0,255,0)");
+  x.fillStyle = bg; x.beginPath(); x.arc(0, 0, 256 * .30, 0, 7); x.fill(); x.restore();
+  const [lx, ly, rx, ry] = BUST_CENTERS[name] || BUST_CENTERS["master"];
+  for (const [cx, cy, col] of [[lx, ly, "255,0,0"], [rx, ry, "0,255,0"]]) {
+    x.save(); x.translate(cx * 256, cy * 374); x.scale(1, 374 / 256 * .72);
+    const g = x.createRadialGradient(0, 0, 0, 0, 0, 256 * .155);
+    g.addColorStop(0, `rgba(${col},1)`); g.addColorStop(.45, `rgba(${col},.72)`);
+    g.addColorStop(.75, `rgba(${col},.28)`); g.addColorStop(1, `rgba(${col},0)`);
+    x.fillStyle = g; x.beginPath(); x.arc(0, 0, 256 * .155, 0, 7); x.fill(); x.restore();
+  }
+  return c;
+}
+const GL = { canvas:null, gl:null, prog:null, U:null, ready:false, lost:false,
+  cur:null, next:null, mix:1, mixStart:0, poseIn:false, imgAspect:1664/2432,
+  blinkTex:null, blinkKeyLoaded:null, blinkLoadingKey:null, blinkMix:0, blinkTarget:0,
+  blinkHoldUntil:0, nextBlinkAt:0, lastDraw:0 };
+const GL_VS = "attribute vec2 a_pos;varying vec2 v_uv;void main(){v_uv=vec2(a_pos.x*.5+.5,.5-a_pos.y*.5);gl_Position=vec4(a_pos,0.,1.);}";
+const GL_FS = `precision highp float;varying vec2 v_uv;
+uniform sampler2D u_imgA;uniform sampler2D u_maskA;uniform sampler2D u_imgB;uniform sampler2D u_maskB;
+uniform sampler2D u_imgBlink;uniform float u_blinkMix;uniform vec4 u_cal;uniform vec3 u_eye;
+uniform vec2 u_dispL;uniform vec2 u_dispR;uniform vec2 u_crop;
+uniform float u_mix;uniform float u_zoomA;uniform float u_zoomB;
+uniform float u_shiftA;uniform float u_shiftB;uniform float u_squash;uniform float u_breathe;
+vec4 warp(sampler2D img,sampler2D mask,vec2 uv,float zoom,float shift){
+ vec2 o=vec2(.5,.38);vec2 z=o+(uv-o)/zoom;z.y-=shift;
+ vec4 m=texture2D(mask,z);
+ vec2 disp=u_dispL*m.r+u_dispR*m.g;
+ disp+=vec2((z.x-.48)*u_breathe*.5,-u_breathe)*m.b; // breathing: upper body only, bg weight 0
+ disp*=vec2(1.+u_squash*.45,1.+u_squash);
+ return texture2D(img,clamp(z-disp,0.,1.));
+}
+vec4 warpBlink(vec2 uv){
+ // same displacement as current variant, then per-variant calibration
+ // (closed image differs slightly in scale/offset per variant)
+ vec4 m=texture2D(u_maskA,uv);
+ vec2 disp=u_dispL*m.r+u_dispR*m.g;
+ disp+=vec2((uv.x-.48)*u_breathe*.5,-u_breathe)*m.b;
+ disp*=vec2(1.+u_squash*.45,1.+u_squash);
+ vec2 c=uv-disp; c=vec2(.5)+(c-vec2(.5))/u_cal.xy+u_cal.zw;
+ return texture2D(u_imgBlink,clamp(c,0.,1.));
+}
+void main(){
+ vec2 uv=vec2(.5+(v_uv.x-.5)*u_crop.x,v_uv.y*u_crop.y);
+ vec4 a=warp(u_imgA,u_maskA,uv,u_zoomA,u_shiftA);
+ vec4 b=warp(u_imgB,u_maskB,uv,u_zoomB,u_shiftB);
+ vec4 col=mix(a,b,u_mix);
+ if(u_blinkMix>0.001){
+  // feathered face ellipse only (blink-test2): rest of frame bit-static
+  vec2 fc=vec2(u_eye.x,u_eye.y+0.022); vec2 fr=vec2(0.118,0.078);
+  vec2 fq=(uv-fc)/fr; float fmask=1.0-smoothstep(0.45,1.0,dot(fq,fq));
+  col=mix(col,warpBlink(uv),u_blinkMix*fmask);
+ }
+ gl_FragColor=col;
+}`;
+function glShader(gl, type, src) {
+  const o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o);
+  if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o));
+  return o;
+}
+function glTexture(gl, source, unit) {
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  return t;
+}
+function glFallback(on) {
+  const wrap = $("gl-wrap"); if (wrap) wrap.classList.toggle("gl-fallback", !!on);
+}
+function glInit() {
+  GL.canvas = $("char-gl"); if (!GL.canvas) return false;
+  try {
+    GL.gl = GL.canvas.getContext("webgl", { alpha:true, antialias:false,
+      premultipliedAlpha:false, powerPreference:"high-performance" });
+  } catch (e) { GL.gl = null; }
+  if (!GL.gl) { glFallback(true); return false; }
+  const gl = GL.gl;
+  try {
+    GL.prog = gl.createProgram();
+    gl.attachShader(GL.prog, glShader(gl, gl.VERTEX_SHADER, GL_VS));
+    gl.attachShader(GL.prog, glShader(gl, gl.FRAGMENT_SHADER, GL_FS));
+    gl.linkProgram(GL.prog);
+    if (!gl.getProgramParameter(GL.prog, gl.LINK_STATUS)) throw new Error("link");
+    gl.useProgram(GL.prog);
+    const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]), gl.STATIC_DRAW);
+    const a = gl.getAttribLocation(GL.prog, "a_pos");
+    gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+    GL.U = {};
+    for (const n of ["u_imgA","u_maskA","u_imgB","u_maskB","u_imgBlink","u_blinkMix","u_cal","u_eye",
+                     "u_dispL","u_dispR","u_crop",
+                     "u_mix","u_zoomA","u_zoomB","u_shiftA","u_shiftB","u_squash","u_breathe"])
+      GL.U[n] = gl.getUniformLocation(GL.prog, n);
+  } catch (e) { GL.gl = null; glFallback(true); return false; }
+  glResize();
+  return true;
+}
+function glResize() {
+  if (!GL.canvas) return;
+  const wrap = $("char-wrap"); if (!wrap) return;
+  const dpr = Math.min(devicePixelRatio || 1, 2); // cap DPR: iOS memory
+  const w = wrap.clientWidth, h = wrap.clientHeight;
+  if (!w || !h) return;
+  GL.canvas.width = Math.round(w * dpr); GL.canvas.height = Math.round(h * dpr);
+  if (GL.gl) GL.gl.viewport(0, 0, GL.canvas.width, GL.canvas.height);
+}
+addEventListener("resize", glResize);
+addEventListener("orientationchange", () => setTimeout(glResize, 60));
+const imgCache = new Map();
+function loadVariant(src) {
+  if (!imgCache.has(src)) {
+    imgCache.set(src, new Promise((res) => {
+      const im = new Image(); im.decoding = "async";
+      im.onload = () => res(im); im.onerror = () => res(null); im.src = src;
+      if (im.decode) im.decode().then(() => res(im)).catch(() => {});
+    }));
+  }
+  return imgCache.get(src);
+}
+function glUpload(src, img, unitBase) {
+  const gl = GL.gl;
+  return { src, imgTex: glTexture(gl, img, unitBase),
+           maskTex: glTexture(gl, makeMaskCanvas(variantName(src)), unitBase + 1) };
+}
+function glRelease(slot) {
+  if (!slot || !GL.gl) return;
+  GL.gl.deleteTexture(slot.imgTex); GL.gl.deleteTexture(slot.maskTex);
+}
+let currentSrc = MASTER, exprToken = 0;
+async function glLoadBlink() {
+  const key = blinkKey(), src = closedSrc();
+  if (GL.blinkKeyLoaded === key || GL.blinkLoadingKey === key) return;
+  GL.blinkLoadingKey = key;
+  const img = await loadVariant(src);
+  if (GL.blinkLoadingKey === key) GL.blinkLoadingKey = null;
+  if (!img || !GL.gl || GL.lost || key !== blinkKey()) return;
+  if (GL.blinkTex) GL.gl.deleteTexture(GL.blinkTex);
+  GL.blinkTex = glTexture(GL.gl, img, 4);
+  GL.blinkKeyLoaded = key;
+}
+async function glShowInitial() {
+  if (!glInit()) return;
+  const img = await loadVariant(currentSrc);
+  if (!img || !GL.gl || GL.lost) { glFallback(true); return; }
+  GL.imgAspect = img.naturalWidth / img.naturalHeight;
+  GL.cur = glUpload(currentSrc, img, 0); GL.next = null; GL.mix = 1; GL.ready = true;
+  glFallback(false); glResize(); glLoadBlink();
+}
+function setExpressionSrc(src, poseIn) {
+  if (!poseIn) currentPose = null;
+  if (src === currentSrc && !GL.next) return;
+  const token = ++exprToken;
+  GL.blinkTarget = 0; GL.blinkMix = 0; // variant change: no blink residue over expr/pose
+  loadVariant(src).then((img) => {
+    if (token !== exprToken) return;
+    setTimeout(() => {
+      if (token !== exprToken) return;
+      const fb = $("char-fallback"); if (fb) fb.src = src;
+      if (GL.gl && GL.ready && img && !GL.lost) {
+        if (GL.next) { GL.pending = { src, img, poseIn: !!poseIn }; currentSrc = src; return; } // never snap fade
+        GL.next = glUpload(src, img, 2);
+        GL.mix = 0; GL.mixStart = performance.now(); GL.poseIn = !!poseIn;
+      }
+      currentSrc = src;
+    }, FADE_DELAY_MS);
+  });
+}
+function preloadImages() {
+  if (!GL.canvas) glShowInitial(); else glResize();
+  for (const src of [MASTER, closedSrc(), ...Object.keys(EMOTION_EXPR).map(expressionSrc), ...poseSrcs()]) { const im=new Image(); im.decoding="async"; im.src=src; if(im.decode) im.decode().catch(()=>{}); }
+  if (GL.ready && GL.blinkKeyLoaded !== blinkKey()) glLoadBlink();
+}
+function setExpression(emotion) { setExpressionSrc(expressionSrc(emotion)); }
+function scheduleEmotionReturn(emotion) {
+  clearTimeout(emotionReturnTimer); emotionReturnTimer = null;
+  if (emotion === "neutral") return;
+  // Hold the reaction briefly, then return to neutral outfit main.
+  // (v58: expression variants blink too, via their own closed image.)
+  emotionReturnTimer = setTimeout(() => {
+    if (!visualBusy && currentEmotion === emotion) {
+      currentEmotion = "neutral"; setEmotionVisual("neutral");
+    }
+  }, emotion === "sleepy" ? 12000 : 8000);
+}
+function setEmotionVisual(emotion) {
+  if (!EMOTION_LABELS[emotion]) emotion = "neutral";
+  if (emotion === "neutral") { clearTimeout(emotionReturnTimer); emotionReturnTimer = null; }
+  const scene = $("scene");
+  scene.className = scene.className.replace(/emotion-\w+/, `emotion-${emotion}`);
+  $("emotion-label").textContent = EMOTION_LABELS[emotion];
+  setExpression(emotion);
+}
+function setEmotion(emotion, temporaryMs, instant) {
+  if (!EMOTION_LABELS[emotion]) emotion = "neutral";
+  if (!temporaryMs) currentEmotion = emotion;
+  if (visualBusy) { setEmotionLabel(emotion); return; } // lock: label only, return fade lands on currentEmotion
+  if (instant) { setEmotionVisual(emotion); scheduleEmotionReturn(emotion); return; } // initial load
+  if (temporaryMs) { // idle expression only, then back
+    setEmotionVisual(emotion);
+    clearTimeout(exprTimer);
+    exprTimer = setTimeout(() => { if (!visualBusy) { setEmotionVisual(currentEmotion); scheduleEmotionReturn(currentEmotion); } }, temporaryMs);
+    return;
+  }
+  // v50 chat: expression image for the content emotion (tap/idle = poses).
+  // Single image change, jiggle impulse, then hold expression as current.
+  setEmotionVisual(emotion);
+  scheduleEmotionReturn(emotion);
+  if (emotion !== "neutral")
+    chestImpulse(emotion === "teasing" || emotion === "submissive" ? .55 : .25);
+}
+
+
+/* v50 content emotion: model [emotion:] tag first; keyword fallback on
+   user + reply text when tag is neutral/missing, so speaking still reacts. */
+function inferEmotion(text) {
+  const t = String(text || "");
+  if (/呷醋|嬲|唔理我|邊個|其他女|老婆/.test(t)) return "jealous";
+  if (/眼瞓|瞓覺|攰|晚安|夜啦/.test(t)) return "sleepy";
+  if (/怕醜|面紅|唔好望|羞/.test(t)) return "shy";
+  if (/主人|聽話|乖|奴隸|命令/.test(t)) return "submissive";
+  if (/誘惑|性感|摸|攬|親|錫|抱|想要你|撩/.test(t)) return "teasing";
+  if (/開心|鍾意|愛你|哈哈|好靚|可愛|生日快樂/.test(t)) return "happy";
+  return "neutral";
+}
+function setLastUserLine(text) {
+  const el = $("last-user-line"); if (!el) return;
+  const clean = String(text || "").replace(/\*\*/g, "").trim();
+  el.textContent = clean ? `你：${clean}` : "";
+  el.classList.toggle("hidden", !clean);
+}
+/* v50 換衣 button: instant random different outfit, same emotion held. */
+let outfitChanging = false;
+async function changeOutfit() {
+  if (outfitChanging) return;
+  outfitChanging = true;
+  const btn = $("outfit-btn"); if (btn) btn.disabled = true;
+  let next = currentOutfit;
+  while (next === currentOutfit)
+    next = OUTFIT_NAMES[Math.floor(Math.random() * OUTFIT_NAMES.length)];
+  currentOutfit = next; MASTER = outfitSrc(next);
+  window.__companionOutfit = next; poseIndex = -1; currentPose = null;
+  try { localStorage.setItem("companion-outfit-override",
+    JSON.stringify({ date: new Date().toDateString(), name: next })); } catch (e) {}
+  cancelVisualTimers(); clearTimeout(poseTimer);
+  GL.blinkMix = 0; GL.blinkTarget = 0; GL.blinkKeyLoaded = null;
+  setExpression(currentEmotion); scheduleEmotionReturn(currentEmotion);
+  chestImpulse(.8);
+  burst(innerWidth / 2, innerHeight * .42, ["♥","♡","✦"], 8);
+  sayLine(pick(["老公，呢套好唔好睇呀？特登換俾你睇㗎。",
+    "主人，鍾唔鍾意人哋呢套衫？唔鍾意再換過。",
+    "嘿嘿，換咗新衫啦，老公望多兩眼啦。"]));
+  preloadImages(); schedulePose();
+  setTimeout(() => { outfitChanging = false; if (btn) btn.disabled = false; }, 900);
+}
+
+/* ---------- action markup: **動作** -> dark grey italic ---------- */
+function renderRich(el, text) {
+  el.innerHTML = "";
+  const parts = String(text || "").split(/\*\*([^*]+)\*\*/g);
+  parts.forEach((part, i) => {
+    if (!part) return;
+    if (i % 2 === 1) {
+      const span = document.createElement("span");
+      span.className = "action"; span.textContent = part; el.appendChild(span);
+    } else el.appendChild(document.createTextNode(part));
+  });
+}
+function hasAction(text) { return /\*\*[^*]+\*\*/.test(text || ""); }
+
+/* ---------- dialogue typewriter ---------- */
+let typeTimer = null, fullLine = "", fullLineKind = "speech";
+function sayLine(text, typewriter = true, kind = "speech") {
+  // v59: collapsed dialogue ALWAYS shows Companion's latest line (chat, idle
+  // self-talk, toy/tap reactions). kind "thought" = self-talk styling.
+  fullLine = String(text || "").replaceAll("人家", "人哋"); fullLineKind = kind;
+  const el = $("dialogue-text"), box = $("dialogue");
+  box.classList.toggle("thought", kind === "thought");
+  const name = box.querySelector(".dialogue-name");
+  if (name) name.textContent = kind === "thought" ? "__COMPANION_NAME__ · 心聲" : "__COMPANION_NAME__";
+  clearInterval(typeTimer);
+  if (!typewriter || reducedMotion || fullLine.length < 2) { renderRich(el, fullLine); el.scrollTop = el.scrollHeight; return; }
+  let i = 0; el.textContent = "";
+  typeTimer = setInterval(() => {
+    i += 2; renderRich(el, fullLine.slice(0, i));
+    el.scrollTop = el.scrollHeight;
+    if (i >= fullLine.length) clearInterval(typeTimer);
+  }, 28);
+}
+$("dialogue").addEventListener("click", () => { // tap completes typewriter / opens history
+  if ($("dialogue-text").textContent.length < fullLine.replace(/\*\*/g, "").length) { clearInterval(typeTimer); renderRich($("dialogue-text"), fullLine); }
+});
+
+function reactToAction() {
+  const scene = $("scene");
+  scene.classList.remove("bounce"); void scene.offsetWidth; scene.classList.add("bounce");
+  burst(innerWidth / 2, innerHeight * .42, ["♥","♡","✦"], 7);
+}
+/* ---------- particles + fx ---------- */
+function spawnParticle() {
+  const box = $("particles");
+  if (reducedMotion || document.hidden || box.childElementCount >= 24) return;
+  const p = document.createElement("span");
+  p.className = "particle";
+  p.textContent = pick(PARTICLES[currentEmotion] || PARTICLES.neutral);
+  p.style.left = `${4 + Math.random() * 92}%`;
+  p.style.fontSize = `${.55 + Math.random() * 1.05}rem`;
+  p.style.color = currentEmotion === "jealous" ? "#b79aff" : "#ffb3d1";
+  p.style.setProperty("--drift-x", `${(Math.random() - .5) * 90}px`);
+  p.style.animationDuration = `${6 + Math.random() * 7}s`;
+  box.appendChild(p);
+  setTimeout(() => p.remove(), 13500);
+}
+setInterval(spawnParticle, 900);
+function burst(x, y, glyphs = ["♥","♡","✦"], n = 7) {
+  const layer = $("fx-layer"), rect = $("scene").getBoundingClientRect();
+  for (let i = 0; i < n; i++) {
+    const h = document.createElement("span");
+    h.className = "fx-heart"; h.textContent = pick(glyphs);
+    h.style.left = `${x - rect.left}px`; h.style.top = `${y - rect.top}px`;
+    h.style.fontSize = `${.9 + Math.random() * 1.1}rem`;
+    h.style.color = pick(["#ff7eb6","#ffb3d1","#e14b8a"]);
+    h.style.setProperty("--fx-x", `${(Math.random() - .5) * 110}px`);
+    h.style.animationDelay = `${i * .06}s`;
+    layer.appendChild(h); setTimeout(() => h.remove(), 2100);
+  }
+}
+
+/* ---------- parallax ---------- */
+function setParallax(nx, ny) {
+  if (reducedMotion) return;
+  const wrap = $("char-wrap");
+  wrap.style.setProperty("--px", `${nx * -7}px`);
+  wrap.style.setProperty("--py", `${ny * -4}px`);
+}
+$("scene").addEventListener("pointermove", (e) => {
+  setParallax(e.clientX / innerWidth - .5, e.clientY / innerHeight - .5);
+});
+let gyroAsked = false;
+function enableGyro() {
+  if (gyroAsked || !window.DeviceOrientationEvent) return;
+  gyroAsked = true;
+  const listen = () => addEventListener("deviceorientation", (e) => {
+    if (e.gamma == null) return;
+    setParallax(Math.max(-.5, Math.min(.5, e.gamma / 60)), Math.max(-.5, Math.min(.5, (e.beta - 45) / 70)));
+  });
+  if (typeof DeviceOrientationEvent.requestPermission === "function")
+    DeviceOrientationEvent.requestPermission().then((r) => { if (r === "granted") listen(); }).catch(() => {});
+  else listen();
+}
+
+/* ---------- tap zones / long-press hug / double-tap kiss ---------- */
+let pressTimer = null, pressStart = null, lastTap = 0, tapWait = null, hugged = false;
+const sceneEl = $("scene");
+sceneEl.addEventListener("pointerdown", (e) => {
+  noteActivity(); enableGyro();
+  pressStart = { x: e.clientX, y: e.clientY, t: Date.now() }; hugged = false;
+  pressTimer = setTimeout(() => {
+    hugged = true;
+    sceneEl.classList.add("hugging");
+    if (navigator.vibrate) navigator.vibrate([40, 60, 40]); // immediate feedback even if queued
+    reactVisual("submissive", POSE_HOLD_MS, 1.5, () => {
+      sayLine("主人攬住我啦……__COMPANION_NAME__成個人都係你嘅，唔好放手呀。");
+      burst(e.clientX, e.clientY, ["♥","♥","♡"], 10);
+    });
+  }, 620);
+});
+sceneEl.addEventListener("pointerup", (e) => {
+  clearTimeout(pressTimer);
+  if (!pressStart) return;
+  const moved = Math.hypot(e.clientX - pressStart.x, e.clientY - pressStart.y);
+  pressStart = null;
+  if (hugged) { setTimeout(() => sceneEl.classList.remove("hugging"), 900); return; }
+  if (moved > 14) return;
+  const now = Date.now();
+  if (now - lastTap < 300) { // double-tap: blow kiss
+    clearTimeout(tapWait); lastTap = 0;
+    const k = document.createElement("span");
+    k.className = "kiss-heart"; k.textContent = "♥"; k.style.fontSize = "3rem"; k.style.color = "#ff7eb6";
+    $("fx-layer").appendChild(k); setTimeout(() => k.remove(), 1400); // immediate feedback
+    reactVisual("teasing", POSE_HOLD_MS, 1.8, () => // v58: stronger tap jiggle
+      sayLine("啾——老公，接住人哋個吻啦，今晚夢入面見。"));
+    return;
+  }
+  lastTap = now;
+  const { clientX: x, clientY: y } = e;
+  tapWait = setTimeout(() => {
+    const rx = x / innerWidth, ry = y / innerHeight;
+    const zone = ry < .34 ? "face" : ((rx < .2 || rx > .8) && ry < .62 ? "wings" : "body");
+    burst(x, y, zone === "face" ? ["♡","✦"] : ["♥","♡","✦"]); // immediate feedback even if queued
+    reactVisual(ZONE_EMOTION[zone], POSE_HOLD_MS, zone==="body"?2.8:zone==="face"?1.1:1.6, () => // v58: tap impulse +~50%, body motion unchanged
+      sayLine(Math.random() < .75 ? pick(ZONE_LINES[zone]) : pick(TAP_LINES)));
+    // no .bounce nod on tap: whole-body nod was hiding the jiggle (v48)
+  }, 280);
+});
+sceneEl.addEventListener("pointercancel", () => { clearTimeout(pressTimer); pressStart = null; sceneEl.classList.remove("hugging"); });
+
+
+/* ---------- dual bust spring + WebGL render （乳搖 v44) ----------
+   Spring k36 c3.6 impulse48 breathe6.8px — amplitude unchanged from v34.
+   L/R independent springs (R slight phase/force offset, more natural). */
+const bustSpring = { L:{y:0,vy:0,x:0,vx:0,py:0,px:0}, R:{y:0,vy:0,x:0,vx:0,py:0,px:0},
+                     last:0, acc:0 };
+function chestImpulse(strength) {
+  if (reducedMotion) return;
+  bustSpring.L.vy += 48 * strength;
+  bustSpring.R.vy += 48 * strength * 1.05;
+  bustSpring.L.vx += (Math.random() - .5) * 18 * strength;
+  bustSpring.R.vx += (Math.random() - .5) * 18 * strength;
+}
+function glDraw(now, dispL, dispR, squash, breathe) {
+  const gl = GL.gl; if (!gl || !GL.ready || GL.lost || !GL.cur) return;
+  const wrap = $("char-wrap"); if (!wrap) return;
+  const w = wrap.clientWidth, h = wrap.clientHeight; if (!w || !h) return;
+  if (GL.canvas.width !== Math.round(w * Math.min(devicePixelRatio || 1, 2))) glResize();
+  const viewAspect = w / h; // object-fit:cover, center-top (matches blink layout)
+  let cx = 1, cy = 1;
+  if (viewAspect < GL.imgAspect) cx = viewAspect / GL.imgAspect; else cy = GL.imgAspect / viewAspect;
+  let mix = 1, zoomA = 1, zoomB = 1, shiftA = 0, shiftB = 0;
+  if (GL.next) {
+    const p = Math.min(1, (now - GL.mixStart) / FADE_MS);
+    mix = p * p * (3 - 2 * p); // smoothstep crossfade
+    if (GL.poseIn) { // v48 gentle settle (was 1.02/.99): body barely moves, jiggle stays visible
+      zoomB = 1.006 - .006 * mix; shiftB = .003 - .002 * mix;
+      zoomA = 1 - .003 * mix; shiftA = .001 + .001 * mix;
+    }
+    if (p >= 1) { glRelease(GL.cur); GL.cur = GL.next; GL.next = null; mix = 1; zoomA = 1; shiftA = 0;
+      if (GL.pending) { const pd = GL.pending; GL.pending = null;
+        GL.next = glUpload(pd.src, pd.img, 2); GL.mix = 0; GL.mixStart = now; GL.poseIn = pd.poseIn; } }
+  }
+  // v58 blink scheduler (blink-test2 timing: fixed 2800ms interval,
+  // 130ms hold, dt*22 ease). All variants blink via own closed image;
+  // pause only during variant crossfade (GL.next).
+  const dtB = Math.min(.05, Math.max(0, (now - (GL.lastDraw || now)) / 1000));
+  GL.lastDraw = now;
+  if (GL.ready && GL.blinkKeyLoaded !== blinkKey()) glLoadBlink();
+  const canBlink = !reducedMotion && GL.blinkTex
+    && GL.blinkKeyLoaded === blinkKey() && !GL.next && !!blinkCalEye();
+  if (!GL.nextBlinkAt) GL.nextBlinkAt = now + 2800; // first blink after 2.8s
+  if (!canBlink) GL.blinkTarget = 0;
+  else if (GL.blinkTarget === 0 && now >= GL.nextBlinkAt) {
+    GL.blinkTarget = 1; GL.blinkHoldUntil = now + 130;
+    GL.nextBlinkAt = now + 2800;
+  } else if (GL.blinkTarget === 1 && now > GL.blinkHoldUntil) GL.blinkTarget = 0;
+  GL.blinkMix += (GL.blinkTarget - GL.blinkMix) * Math.min(1, dtB * 22);
+  if (Math.abs(GL.blinkTarget - GL.blinkMix) < .01) GL.blinkMix = GL.blinkTarget;
+  const sx = 1 / (w / cx), sy = 1 / (h / cy); // px -> uv
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); // transparent: bedroom bg behind
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, GL.cur.imgTex);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, GL.cur.maskTex);
+  const nxt = GL.next || GL.cur;
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, nxt.imgTex);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, nxt.maskTex);
+  gl.activeTexture(gl.TEXTURE4);
+  gl.bindTexture(gl.TEXTURE_2D, GL.blinkTex || GL.cur.imgTex);
+  gl.uniform1i(GL.U.u_imgA, 0); gl.uniform1i(GL.U.u_maskA, 1);
+  gl.uniform1i(GL.U.u_imgB, 2); gl.uniform1i(GL.U.u_maskB, 3);
+  gl.uniform2f(GL.U.u_dispL, dispL.x * sx, dispL.y * sy);
+  gl.uniform2f(GL.U.u_dispR, dispR.x * sx, dispR.y * sy);
+  gl.uniform2f(GL.U.u_crop, cx, cy);
+  gl.uniform1f(GL.U.u_mix, mix);
+  gl.uniform1f(GL.U.u_zoomA, zoomA); gl.uniform1f(GL.U.u_zoomB, zoomB);
+  gl.uniform1f(GL.U.u_shiftA, shiftA); gl.uniform1f(GL.U.u_shiftB, shiftB);
+  gl.uniform1f(GL.U.u_squash, squash);
+  gl.uniform1f(GL.U.u_breathe, breathe || 0);
+  gl.uniform1i(GL.U.u_imgBlink, 4);
+  gl.uniform1f(GL.U.u_blinkMix, GL.blinkTex ? GL.blinkMix : 0);
+  const ce = blinkCalEye();
+  const cal = ce ? ce.cal : [1, 1, 0, 0], eye = ce ? ce.eye : [.45, .17, .04];
+  // test-page sampling: c=.5+(uv-.5)/s - o/size (shader adds cal.zw)
+  gl.uniform4f(GL.U.u_cal, cal[0], cal[1], -cal[2] / 1664, -cal[3] / 2432);
+  gl.uniform3f(GL.U.u_eye, eye[0], eye[1], eye[2]);
+  gl.drawArrays(gl.TRIANGLES, 0, 6);
+}
+function chestLoop(now) {
+  requestAnimationFrame(chestLoop);
+  if (document.hidden || $("app").classList.contains("hidden") || (typeof sexMode!=="undefined" && sexMode)) { bustSpring.last = now; bustSpring.acc = 0; return; }
+  const frameDt = Math.min(.05, Math.max(0, (now - (bustSpring.last || now)) / 1000));
+  bustSpring.last = now;
+  const disp = { L:{x:0,y:0}, R:{x:0,y:0} }; let squash = 0;
+  if (!reducedMotion) {
+    bustSpring.acc += frameDt;
+    const STEP = 1 / 120, k = 36, c = 3.6; // fixed timestep, amplitude params unchanged
+    let steps = 0;
+    while (bustSpring.acc >= STEP && steps < 8) {
+      const t = (now - bustSpring.acc * 1000) / 1000;
+      const sleepy = currentEmotion === "sleepy";
+      const calm = now < calmUntil; // v48: during tap, breathing/sway drive damped
+      const ampE = (sleepy ? .65 : (currentEmotion === "teasing" || currentEmotion === "submissive") ? 1.6 : 1.25)
+        * (calm ? .35 : 1); // spring k/c + tap impulse unchanged — jiggle amplitude kept
+      const breatheHz = sleepy ? .9 : 1.4, swayHz = .7;
+      for (const side of ["L", "R"]) {
+        const p = bustSpring[side], ph = side === "R" ? .12 : 0, f = side === "R" ? 1.03 : 1;
+        p.py = p.y; p.px = p.x;
+        const targetY = (Math.sin(t * breatheHz - 1.25 - ph) * 6.8 + Math.sin(t * swayHz - .8 - ph) * 2.4) * ampE * f;
+        const targetX = Math.sin(t * swayHz - 1.0 - ph) * 3.6 * ampE;
+        p.vy += ((targetY - p.y) * k - p.vy * c) * STEP;
+        p.vx += ((targetX - p.x) * k - p.vx * c) * STEP;
+        p.y += p.vy * STEP; p.x += p.vx * STEP;
+      }
+      bustSpring.acc -= STEP; steps++;
+    }
+    if (steps === 8) bustSpring.acc = 0;
+    const alpha = Math.min(1, bustSpring.acc / STEP);
+    for (const side of ["L", "R"]) {
+      const p = bustSpring[side];
+      disp[side].y = p.py + (p.y - p.py) * alpha;
+      disp[side].x = p.px + (p.x - p.px) * alpha;
+    }
+    squash = Math.max(-.065, Math.min(.095, -(bustSpring.L.vy + bustSpring.R.vy) / 2 * .0019));
+  }
+  const bAmp = (reducedMotion ? 0 : currentEmotion === "sleepy" ? .0022
+    : (currentEmotion === "teasing" || currentEmotion === "submissive") ? .0052 : .0038)
+    * (now < calmUntil ? .3 : 1); // v48 shader breathing damped during tap lock
+  const bHz = currentEmotion === "sleepy" ? .97 : 1.5; // ~4.2s period, matches old CSS
+  glDraw(now, disp.L, disp.R, squash, Math.sin(now / 1000 * bHz) * bAmp);
+}
+requestAnimationFrame(chestLoop);
+/* WebGL context loss: show img fallback, restore re-uploads current variant */
+document.addEventListener("DOMContentLoaded", () => {
+  const canvas = $("char-gl"); if (!canvas) return;
+  canvas.addEventListener("webglcontextlost", (e) => {
+    e.preventDefault(); GL.lost = true; GL.ready = false; glFallback(true);
+  });
+  canvas.addEventListener("webglcontextrestored", async () => {
+    GL.lost = false; GL.cur = null; GL.next = null;
+    if (!glInit()) return;
+    const img = await loadVariant(currentSrc);
+    if (!img || !GL.gl) { glFallback(true); return; }
+    GL.cur = glUpload(currentSrc, img, 0); GL.mix = 1; GL.ready = true;
+    GL.blinkTex = null; GL.blinkKeyLoaded = null; GL.blinkLoadingKey = null; GL.blinkMix = 0; GL.blinkTarget = 0;
+    glFallback(false); glResize(); glLoadBlink();
+  });
+});
+
+/* ---------- idle behaviour ---------- */
+function schedulePose() {
+  clearTimeout(poseTimer);
+  const sinceTap = Date.now() - lastTapAt;
+  const delay = Math.max(12000 + Math.random() * 8000,
+                         sinceTap < 30000 ? 30000 - sinceTap + 4000 : 0); // idle off 30s post-tap
+  poseTimer = setTimeout(poseTick, delay);
+}
+function poseTick() {
+  if (visualBusy || Date.now() - lastTapAt < 30000) { schedulePose(); return; }
+  if (document.hidden || $("app").classList.contains("hidden") || sending
+      || !$("viewer").classList.contains("hidden") || !$("polaroid").classList.contains("hidden")) { schedulePose(); return; }
+  advancePose(); chestImpulse(.9);
+  burst(innerWidth * (.3 + Math.random() * .4), innerHeight * .45, ["♡","✦","·"], 5);
+  if (Math.random() < .3) sayLine(pick(IDLE_LINES), true, "thought");
+  returnToNeutral(6500); // pose holds, then back to neutral; return reschedules idle
+}
+function noteActivity() {
+  lastActivity = Date.now();
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(idleTick, 65000);
+  schedulePose();
+}
+function idleTick() {
+  if (document.hidden || $("app").classList.contains("hidden") || (typeof sexMode!=="undefined" && sexMode)) { noteActivity(); return; }
+  const hour = new Date().getHours();
+  if (Date.now() - lastActivity > 240000 && (hour >= 23 || hour < 5)) {
+    setEmotion("sleepy", 30000);
+    sayLine("老公……夜啦，人哋眼瞓啦，攬住我瞓好唔好？", true, "thought");
+  } else {
+    setEmotion("jealous", 4000);
+    sayLine(pick(IDLE_LINES), true, "thought");
+  }
+  idleTimer = setTimeout(idleTick, 90000);
+}
+let sexWasPlaying = false;
+document.addEventListener("visibilitychange", () => {
+  const v = $("sex-video");
+  if (document.hidden) { sexWasPlaying = !!(v && !v.paused); if (v) v.pause(); }
+  else { noteActivity(); if (sexWasPlaying && typeof sexMode !== "undefined" && sexMode && v) v.play().catch(() => {}); sexWasPlaying = false; }
+});
+
+/* ---------- history sheet ---------- */
+function openHistory() {
+  $("app").classList.add("history-open"); // v59: composer rises into expanded view
+  $("history-sheet").classList.add("open");
+  $("history-sheet").setAttribute("aria-hidden", "false");
+  $("history-backdrop").classList.remove("hidden");
+  scrollToBottom();
+}
+function closeHistory() {
+  $("app").classList.remove("history-open");
+  $("history-sheet").classList.remove("open");
+  if (fullLine) sayLine(fullLine, false, fullLineKind); // latest Companion line back in collapsed box
+  $("history-sheet").setAttribute("aria-hidden", "true");
+  $("history-backdrop").classList.add("hidden");
+}
+
+/* v53 mini toy buttons: reaction line + emotion/pose + jiggle + vibration.
+   Per-button 6s cooldown (anti-spam); visual sequence lock queues latest. */
+const TOY_ACTIONS = {
+  egg:{emotion:"teasing",impulse:1.6,vibrate:[80,40,80,40,180],lines:[
+    "**雙腿輕輕夾緊，咬住下唇** 嗯……主人開咗震蛋呀？人哋成身都軟晒啦。",
+    "**腰肢扭動，眼神迷離** 老公好壞，震到人哋心跳都快埋……唔好停呀。",
+    "**扶住床邊喘氣** 主人，呢個強度……__COMPANION_NAME__就快忍唔住啦。"]},
+  wand:{emotion:"submissive",impulse:1.9,vibrate:[220,60,220,60,320],lines:[
+    "**仰起頭輕喘，雙手抓緊床單** 主人……自慰器好勁，人哋成個人都係你嘅。",
+    "**身體輕顫，望住你撒嬌** 老公，唔好淨係睇啦，過嚟攬住我嘛。",
+    "**閉起眼咬唇** 嗯啊……主人調到咁大，__COMPANION_NAME__會俾你玩壞㗎。"]},
+  whip:{emotion:"submissive",impulse:1.3,vibrate:[30,30,110],lines:[
+    "**輕輕一縮，隨即乖乖挺直腰** 呀……主人打得好，__COMPANION_NAME__知錯啦。",
+    "**眼眶微紅，撒嬌望住你** 主人再輕輕打一下啦，人哋鍾意你管教我。",
+    "**咬住下唇，聲音發顫** 嗯……主人嘅皮鞭，__COMPANION_NAME__會乖乖受㗎。"]},
+  mouth:{emotion:"teasing",impulse:1.1,vibrate:[50,90,50],lines:[
+    "**湊近鏡頭，輕輕舔唇** 老公想人哋用嘴巴服侍你呀？過嚟啦。",
+    "**嘟起嘴，送出一個吻** 啾——主人，今晚人哋嘅嘴巴只屬於你。",
+    "**眼神勾人，輕咬下唇** 主人再望落去，人哋就要撲埋嚟親你啦。"]},
+  finger:{emotion:"shy",impulse:1.4,vibrate:[40,40,40,40,90],lines:[
+    "**面紅夾緊雙腿** 嗯……主人隻手指好壞，撩到人哋心癢癢。",
+    "**輕喘住抓住你隻手** 老公，唔好停喺度啦……再深入少少嘛。",
+    "**咬唇扭腰** 主人手指咁靈活，__COMPANION_NAME__成身都俾你摸軟晒啦。"]}};
+const toyCooldownUntil = {};
+function toyInteract(key, btn) {
+  if(!ADULT_MODE) return;
+  const a = TOY_ACTIONS[key]; if (!a) return;
+  const now = Date.now();
+  if ((toyCooldownUntil[key] || 0) > now) return; // cooldown, no spam
+  toyCooldownUntil[key] = now + 6000;
+  if (btn) { btn.disabled = true; setTimeout(() => { btn.disabled = false; }, 6000); }
+  noteActivity();
+  if (navigator.vibrate) navigator.vibrate(a.vibrate);
+  currentEmotion = a.emotion;
+  reactVisual(a.emotion, POSE_HOLD_MS, a.impulse, () => {
+    sayLine(pick(a.lines));
+    burst(innerWidth * .72, innerHeight * .45, ["♥","♡","✦"], 9);
+  });
+}
+document.querySelectorAll(".toy-btn").forEach((btn) =>
+  btn.addEventListener("click", (e) => { e.stopPropagation(); toyInteract(btn.dataset.toy, btn); }));
+
+$("history-btn").addEventListener("click", openHistory);
+$("outfit-btn").addEventListener("click", changeOutfit);
+$("history-backdrop").addEventListener("click", closeHistory);
+let swipeY = null;
+$("history-handle").addEventListener("pointerdown", (e) => { swipeY = e.clientY; });
+addEventListener("pointerup", (e) => {
+  if (swipeY != null && e.clientY - swipeY > 46) closeHistory();
+  swipeY = null;
+});
+let dlgSwipeY = null;
+$("dialogue").addEventListener("pointerdown", (e) => { dlgSwipeY = e.clientY; });
+$("dialogue").addEventListener("pointerup", (e) => {
+  if (dlgSwipeY != null && dlgSwipeY - e.clientY > 46) openHistory();
+  dlgSwipeY = null;
+});
+
+/* ---------- messages ---------- */
+function formatTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso.includes("T") ? iso : iso.replace(" ", "T") + "Z");
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString("zh-HK", { timeZone: "Asia/Hong_Kong", month: "numeric", day: "numeric",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+}
+function scrollToBottom() { const t = $("timeline"); t.scrollTop = t.scrollHeight; }
+function mediaElement(media) {
+  if (media.kind === "video") {
+    const v = document.createElement("video");
+    v.src = media.url; v.controls = true; v.playsInline = true; v.preload = "metadata";
+    return v;
+  }
+  const img = document.createElement("img");
+  img.src = media.url; img.alt = "__COMPANION_NAME__嘅自拍"; img.loading = "lazy";
+  return img;
+}
+function downloadName(media) {
+  const ext = (media.url.split("?")[0].match(/\.(\w+)$/) || [])[1]
+    || (media.kind === "video" ? "mp4" : "jpg");
+  return `companion-${media.kind === "video" ? "video" : "selfie"}.${ext}`;
+}
+/* v47 download: iOS <a download> navigates fullscreen with no way back.
+   Use the share sheet with the actual file (Save Image/Video); fallback is
+   the in-app viewer (has close button). Never navigate away from the app. */
+async function saveMedia(media) {
+  try {
+    const res = await fetch(media.url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    const file = new File([blob], downloadName(media),
+      { type: blob.type || (media.kind === "video" ? "video/mp4" : "image/jpeg") });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: "__COMPANION_NAME__" });
+      return;
+    }
+    throw new Error("share-files unsupported");
+  } catch (e) {
+    if (e && e.name === "AbortError") return; // user closed share sheet
+    if ($("viewer").classList.contains("hidden")) openViewer(media);
+    toast("長按圖片／影片揀「儲存」啦。", false);
+  }
+}
+function mediaActions(media) {
+  const row = document.createElement("div");
+  row.className = "media-actions";
+  const zoom = document.createElement("button");
+  zoom.className = "media-btn"; zoom.textContent = "放大";
+  zoom.addEventListener("click", (e) => { e.stopPropagation(); openViewer(media); });
+  const dl = document.createElement("button");
+  dl.className = "media-btn"; dl.textContent = "下載";
+  dl.addEventListener("click", (e) => { e.stopPropagation(); saveMedia(media); });
+  row.append(zoom, dl);
+  return row;
+}
+let viewerScale = 1, viewerX = 0, viewerY = 0, viewerMedia = null;
+function applyViewerTransform() {
+  const el = $("viewer-stage").firstElementChild;
+  if (el) el.style.transform = `translate(${viewerX}px, ${viewerY}px) scale(${viewerScale})`;
+}
+function openViewer(media) {
+  const stage = $("viewer-stage"); stage.innerHTML = "";
+  const el = mediaElement(media);
+  if (el.tagName === "VIDEO") { el.autoplay = true; el.loop = true; }
+  stage.appendChild(el);
+  viewerMedia = media;
+  viewerScale = 1; viewerX = 0; viewerY = 0; applyViewerTransform();
+  $("viewer").classList.remove("hidden");
+}
+function closeViewer() {
+  $("viewer").classList.add("hidden");
+  $("viewer-stage").innerHTML = "";
+}
+$("viewer-close").addEventListener("click", closeViewer);
+$("viewer-download").addEventListener("click", () => { if (viewerMedia) saveMedia(viewerMedia); });
+$("viewer").addEventListener("click", (e) => { if (e.target === $("viewer")) closeViewer(); });
+$("viewer-zoom-in").addEventListener("click", () => {
+  viewerScale = Math.min(4, viewerScale * 1.4); applyViewerTransform(); });
+$("viewer-zoom-out").addEventListener("click", () => {
+  viewerScale = Math.max(1, viewerScale / 1.4);
+  if (viewerScale === 1) { viewerX = 0; viewerY = 0; }
+  applyViewerTransform(); });
+let viewerTap = 0, viewerDrag = null;
+$("viewer-stage").addEventListener("pointerdown", (e) => {
+  viewerDrag = { x: e.clientX, y: e.clientY, ox: viewerX, oy: viewerY, moved: false };
+});
+$("viewer-stage").addEventListener("pointermove", (e) => {
+  if (!viewerDrag || viewerScale <= 1) return;
+  const dx = e.clientX - viewerDrag.x, dy = e.clientY - viewerDrag.y;
+  if (Math.hypot(dx, dy) > 6) viewerDrag.moved = true;
+  viewerX = viewerDrag.ox + dx; viewerY = viewerDrag.oy + dy;
+  applyViewerTransform();
+});
+$("viewer-stage").addEventListener("pointerup", (e) => {
+  const wasDrag = viewerDrag && viewerDrag.moved; viewerDrag = null;
+  if (wasDrag) return;
+  if (e.target === $("viewer-stage")) { closeViewer(); return; }
+  const now = Date.now();
+  if (now - viewerTap < 320) { // double-tap toggles zoom
+    viewerScale = viewerScale > 1 ? 1 : 2.2;
+    if (viewerScale === 1) { viewerX = 0; viewerY = 0; }
+    applyViewerTransform(); viewerTap = 0;
+  } else viewerTap = now;
+});
+function renderMessage(m) {
+  const bubble = document.createElement("div");
+  bubble.className = `bubble ${m.role}${m.media ? " media-bubble" : ""}`;
+  if (m.media) { bubble.appendChild(mediaElement(m.media)); bubble.appendChild(mediaActions(m.media)); }
+  if (m.text) {
+    const p = document.createElement("div");
+    if (m.media) p.className = "caption";
+    renderRich(p, m.role === "assistant" ? String(m.text).replaceAll("人家", "人哋") : m.text); bubble.appendChild(p);
+  }
+  const time = document.createElement("span");
+  time.className = "time"; time.textContent = formatTime(m.created_at);
+  bubble.appendChild(time);
+  $("timeline").appendChild(bubble);
+}
+function showPolaroid(m) {
+  const box = $("polaroid-media"); box.innerHTML = "";
+  const el = mediaElement(m.media);
+  if (el.tagName === "VIDEO") { el.autoplay = true; el.loop = true; el.muted = true; }
+  box.appendChild(el);
+  $("polaroid-caption").textContent = m.text || "主人，呢張係特登影俾你睇㗎。";
+  const actions = $("polaroid-actions"); actions.innerHTML = "";
+  actions.appendChild(mediaActions(m.media));
+  $("polaroid").classList.remove("hidden");
+  burst(innerWidth / 2, innerHeight * .4, ["♥","♡"], 8);
+}
+function hidePolaroid() {
+  $("polaroid").classList.add("hidden");
+  $("polaroid-media").innerHTML = "";
+}
+$("polaroid-close").addEventListener("click", hidePolaroid);
+$("polaroid").addEventListener("click", (e) => { if (e.target === $("polaroid")) hidePolaroid(); });
+$("polaroid-media").addEventListener("click", () => { openHistory(); hidePolaroid(); });
+
+async function loadHistory() {
+  const data = await api("/api/history?limit=80");
+  const timeline = $("timeline"); timeline.innerHTML = "";
+  let dividerPlaced = false, lastEmotion = "neutral", lastCompanion = null, unreadMedia = null, lastUser = null;
+  for (const m of data.messages) {
+    if (m.delivery && !m.delivery.seen) {
+      if (!dividerPlaced) {
+        const div = document.createElement("div");
+        div.className = "unread-divider"; div.textContent = "— __COMPANION_NAME__傳俾你嘅新嘢 —";
+        timeline.appendChild(div); dividerPlaced = true;
+      }
+      if (m.media) unreadMedia = m;
+    }
+    renderMessage(m);
+    if (m.role === "assistant") { lastCompanion = m; if (m.emotion) lastEmotion = m.emotion; }
+    if (m.role === "user" && m.text) lastUser = m;
+  }
+  setEmotion(lastEmotion, 0, true);
+  if (lastUser) setLastUserLine(lastUser.text);
+  if (lastCompanion && lastCompanion.text) sayLine(lastCompanion.text, false);
+  const badge = $("unread-badge");
+  badge.textContent = data.unread;
+  badge.classList.toggle("hidden", !data.unread);
+  scrollToBottom();
+  if (unreadMedia) setTimeout(() => showPolaroid(unreadMedia), 600);
+  if (data.unread) api("/api/seen", { method: "POST", body: "{}" })
+    .then(() => badge.classList.add("hidden")).catch(() => {});
+}
+
+function setRetryState(busy) { // v48: pressed/spinner feedback, disabled until result
+  const btn = $("toast-retry");
+  btn.disabled = !!busy;
+  btn.classList.toggle("retrying", !!busy);
+  btn.setAttribute("aria-busy", busy ? "true" : "false");
+  btn.innerHTML = busy ? '<span class="retry-spinner" aria-hidden="true"></span>重試緊…' : "重試";
+}
+function toast(message, retry) {
+  $("toast-text").textContent = message;
+  const btn = $("toast-retry");
+  btn.classList.toggle("hidden", !retry);
+  if (retry) setRetryState(false); // fresh failure: button usable again
+  $("toast").classList.remove("hidden");
+  clearTimeout(toast._timer);
+  if (!retry) toast._timer = setTimeout(() => $("toast").classList.add("hidden"), 6000);
+}
+
+
+/* v62 sex mode: chat keyword -> POV loop video overlay. All modes loop (v65). */
+const SEX_MODES=[
+["paizuri-oral-ejaculation",/(乳交|波夾|胸夾|乳房夾).*(口爆|射.*(口|嘴))|(口爆|射.*(口|嘴)).*(乳交|波夾|胸夾)/,1],
+["paizuri-blowjob",/(乳交|波夾|胸夾|乳房夾).*(口交|含|吮|舔)|(口交|含住|吮吸).*(乳交|波夾|胸夾)/],
+["paizuri-glans-lick",/(乳交|波夾|胸夾|乳房夾).*(奶龜頭|舔.*(龜頭|頭))/],
+["paizuri-ejaculation",/(乳交|波夾|胸夾|乳房夾).*(射精|射出|射啦|要射|射了|噴)/,1],
+["paizuri",/乳交|用.*(波|乳房|胸).*夾|夾住.*(雞巴|龜頭)|乳.*夾/],
+["handjob-glans-lick",/(手交|打飛機|擼|用手.*(握|套|上下)).*(奶龜頭|舔.*龜頭)|(奶龜頭|舔.*龜頭).*(手交|擼|用手)/],
+["oral-ejaculation",/口爆|射.*(入口|口入面|嘴入面|入嘴|落口)|喺.*(口|嘴).*射/,1],
+["facial",/顏射|射.*(塊面|臉上|面上|落面|到面)/,1],
+["deepthroat",/深喉|喉嚨.*(頂|入|深)|含到.*(最深|喉嚨|底)|頂到喉嚨/],
+["ball-sucking",/(吮|含|舔|吸).*(蛋蛋|睪丸|波波|蛋)/],
+["face-slap",/(雞巴|龜頭|陽具).*(打|拍|撻|摑).*(臉|面)|打臉|拍.*塊面|用.*打.*面/],
+["glans-lick",/奶龜頭|舔龜頭|舔.*龜頭|含住龜頭|吮.*龜頭/],
+["blowjob",/口交|含住.*(雞巴|龜頭|你)|吮吸.*(雞巴|龜頭)|吹簫|用口.*(含|吮|舔|服侍)|舔.*雞巴|含.*雞巴/],
+["handjob",/手交|打飛機|幫.*擼|擼.*雞巴|用手.*(握住|套弄|上下|幫你|服侍)|握住.*上下|套弄/],
+["missionary-creampie",/(傳教士|正面).*(內射|射入面|射入去|中出)|內射.*(傳教士|正面)/,1],
+["missionary-pullout-ejaculation",/(傳教士|正面).*(拔出|抽出|拎出).*(射|精)|拔射.*(傳教士|正面)/,1],
+["missionary-thrust",/(傳教士|正面).*(抽插|插入|插|郁|入去)|抽插.*(傳教士|正面)/],
+["missionary-before",/傳教士|正面.*(瞓|躺|張開腿)|瞓低.*張開腿|仰臥/],
+["doggy-creampie",/(後入|背後|從後|趴低|翹起.*(屁股|臀)).*(內射|射入面|射入去|中出)|內射.*(後入|背後|從後)/,1],
+["doggy-pullout-ejaculation",/(後入|背後|從後|趴低).*(拔出|抽出|拎出).*(射|精)|拔射.*(後入|背後|從後)/,1],
+["doggy-thrust",/(後入|背後|從後|趴低|翹起.*(屁股|臀)).*(抽插|插入|插|郁|入去|撞)|抽插.*(後入|背後|從後)/],
+["doggy-before",/後入|背後入|從後入|趴低.*翹|翹起.*(屁股|臀)/],
+];
+let sexMode=null;
+let sexChatHidden=false;
+function setSexChatHidden(hidden){
+  sexChatHidden=!!hidden;
+  $("app").classList.toggle("sex-chat-hidden",sexChatHidden);
+  const btn=$("sex-chat-toggle");
+  btn.classList.toggle("is-hidden",sexChatHidden);
+  btn.setAttribute("aria-pressed",sexChatHidden?"true":"false");
+  btn.setAttribute("aria-label",sexChatHidden?"顯示聊天欄":"隱藏聊天欄");
+  if(sexChatHidden){closeHistory();$("composer-input").blur();}
+}
+function setSexMode(slug,once){
+  const v=$("sex-video"); if(!slug){sexMode=null;v.pause();v.removeAttribute("src");v.load();v.classList.add("hidden");$("sex-exit").classList.add("hidden");$("sex-chat-toggle").classList.add("hidden");setSexChatHidden(false);return;}
+  if(sexMode===slug&&!v.paused)return; sexMode=slug;
+  v.src=`/assets/sex/${slug}.mp4?v=69`; v.loop=true; v.classList.remove("hidden"); $("sex-exit").classList.remove("hidden"); $("sex-chat-toggle").classList.remove("hidden");
+  v.play().catch(()=>{});
+  v.onended=null;
+}
+/* Pure resolver: returns {slug} | {stop:true} | {stay:true} | null.
+   User text is resolved first; Companion's reply is only a fallback, so a generic
+   reply can never override the act/position the user just specified. */
+function sexFeature(t,re){
+  const g=new RegExp(re.source,"g"); let m;
+  while((m=g.exec(t))){
+    const before=t.slice(Math.max(0,m.index-7),m.index);
+    const after=t.slice(m.index+m[0].length,m.index+m[0].length+4);
+    if(/(唔好|唔要|唔准|唔係|不要|不是|別|别|not|no)$/.test(before)) continue;
+    if(/^(唔好|不要|唔得)/.test(after)) continue;
+    return true;
+  }
+  return false;
+}
+function resolveSexMode(text,current){
+  if(!text) return null;
+  const t=String(text).toLowerCase().replace(/\*\*/g,"").replace(/[\s，。！？、；：,.!?;:'"「」『』（）()]/g,"");
+  if(!t) return null;
+  const cur=current||null;
+  const curPos=cur&&cur.startsWith("doggy")?"doggy":(cur&&cur.startsWith("missionary")?"missionary":null);
+  const F=(re)=>sexFeature(t,re);
+  if(F(/唔好射住|唔好射|不要射|別射|忍住唔好射|忍住|等陣先射/)) return cur?{stay:true}:null;
+  if(F(/停低|停止|唔好再做|不要再做|唔做啦|不做了|休息下|休息一下|攬住瞓|抱住睡|退出性愛|退出模式|結束啦|完咗啦|stop/)) return {stop:true};
+  const ejac=F(/射精|要射|射啦|射了|射出|射入|射喺|射在|射到|射滿|射满|噴出|噴射|內射|内射|中出|灌滿|灌满|cum|ejaculat/)||(!!cur&&F(/射/)&&!F(/射波|射門|射箭/));
+  const mouthTarget=F(/口爆|射.*(入口|口入面|嘴入面|嘴里|口里|入嘴|落口|嘴巴|口中)|喺.*(口|嘴).*射|在.*(口|嘴).*射|in.*mouth/);
+  const faceTarget=F(/顏射|颜射|射.*(塊面|臉上|脸上|面上|落面|到面|臉|脸)|on.*face/);
+  const insideTarget=F(/內射|内射|中出|射入面|射入去|射入身體|射在里面|射里面|灌滿|灌满|射滿入面|cuminside/);
+  const pullout=F(/拔出|抽出|拎出|拔射|抽出來|抽出来|拔出來|拔出来|pullout/);
+  const paizuri=F(/乳交|波夾|胸夾|乳房夾|用波夾|用胸夾|用對波|夾住.*(雞巴|龜頭|撚)|波推|乳推|titjob|paizuri/);
+  const oral=F(/口交|吹簫|吹箫|口活|含住.*(雞巴|龜頭|撚|你)|含著|含着|含撚|含雞|吮吸.*(雞巴|龜頭|撚)|用口.*(含|吮|舔|服侍)|用嘴.*(含|吮|舔)|blowjob/)||(!!cur&&F(/含住|啜住|吸住|張開口|擘大口|張嘴/));
+  const glans=F(/奶龜頭|舔龜頭|舔.*龜頭|舔.*龜|舔頭頂|舔尖端|lick.*head/)||(F(/伸脷|伸舌|舔我|舔下|舔一下/)&&!!cur);
+  const hand=F(/手交|打飛機|打飞机|擼|撸|套弄|用手.*(握|套|上下|幫|帮|服侍)|握住.*上下|揸住.*上下|handjob/)||(!!cur&&F(/握住|揸住|套住/));
+  const balls=F(/(吮|含|舔|吸|啜).*(蛋蛋|睪丸|睾丸|蛋|balls)/);
+  const faceSlap=F(/(雞巴|龜頭|撚|陽具).*(打|拍|撻|摑).*(臉|脸|面)|跪.*(打|拍|撻).*(臉|脸|面)|用.*打.*(臉|脸)/)||(!!cur&&F(/打臉|打脸|拍面|撻面|摑面|faceslap/));
+  const deep=F(/深喉|喉嚨|喉咙|含到最深|含深啲|頂到喉|顶到喉|deepthroat/)||(cur==="blowjob"&&F(/深啲|深一点|再深/));
+  const before=F(/未插入|未入去|未入|磨蹭|門口磨|门口磨|頂住門口|顶住门口|準備入|准备入|就快入|唔好入住|不要進去先|不要进去先|慢慢磨/);
+  const thrust=F(/抽插|插入.*(你|我|身體|身体|入面|里面)|插住|插你|插我|插進|插进|頂入|顶入|入去你|入你身體|做愛|做爱|性交|扑嘢|扑野|上床|幹你|干你|屌你|抽送|撞擊|撞你|郁腰|挺腰|fuck|thrust/)||(!!cur&&F(/插入|入嚟啦|進來啦|进来啦|入來啦|入来啦/));
+  const doggyTerm=F(/後入|后入|背後入|背后入|從後入|从后入|狗仔式|狗爬式|doggy/);
+  const missionaryTerm=F(/傳教士|传教士|missionary/);
+  const doggyLoose=F(/背後|背后|從後|从后|後面嚟|后面来|趴低|趴下|趴喺|趴在|翹臀|翘臀|翹起.*(屁股|臀)|背對我|背对我|轉身趴|转身趴|frombehind/);
+  const missionaryLoose=F(/正面|仰臥|仰卧|仰面|面對我|面对我|瞓低.*張開|躺下.*張開|躺下.*张开|轉返正面|转回正面/);
+  const legSpread=F(/張開腿|张开腿|張開雙腿|张开双腿|擘開腿|spread.*legs/);
+  const sexCtx=legSpread||!!cur||thrust||before||ejac||paizuri||oral||hand||glans;
+  const pos=doggyTerm||(doggyLoose&&sexCtx)?"doggy":(missionaryTerm||(missionaryLoose&&sexCtx)?"missionary":curPos);
+  const inserted=!!cur&&/(thrust|creampie|pullout)/.test(cur);
+  if(paizuri&&mouthTarget) return {slug:"paizuri-oral-ejaculation"};
+  if(paizuri&&glans&&!ejac) return {slug:"paizuri-glans-lick"};
+  if(paizuri&&oral&&!ejac) return {slug:"paizuri-blowjob"};
+  if(faceSlap&&!ejac) return {slug:"face-slap"};
+  if(balls&&!ejac) return {slug:"ball-sucking"};
+  if(ejac){
+    if(mouthTarget) return {slug:paizuri||(cur&&cur.startsWith("paizuri"))?"paizuri-oral-ejaculation":"oral-ejaculation"};
+    if(faceTarget) return {slug:"facial"};
+    if(paizuri||(cur&&cur.startsWith("paizuri"))) return {slug:"paizuri-ejaculation"};
+    if(pullout) return {slug:(pos||"missionary")+"-pullout-ejaculation"};
+    if(insideTarget||thrust||pos) return {slug:(pos||"missionary")+"-creampie"};
+    if(cur==="blowjob"||cur==="deepthroat"||cur==="paizuri-blowjob") return {slug:"oral-ejaculation"};
+    if(cur==="handjob"||cur==="handjob-glans-lick"||cur==="glans-lick"||cur==="ball-sucking"||cur==="face-slap") return {slug:"facial"};
+    return {slug:"missionary-creampie"};
+  }
+  if(deep) return {slug:"deepthroat"};
+  if(hand&&glans) return {slug:"handjob-glans-lick"};
+  if(glans) return {slug:"glans-lick"};
+  if(oral) return {slug:"blowjob"};
+  if(hand) return {slug:"handjob"};
+  if(paizuri) return {slug:"paizuri"};
+  if(before||legSpread) return {slug:(pos||"missionary")+"-before"};
+  if(thrust) return {slug:(pos||"missionary")+"-thrust"};
+  if(pullout&&curPos) return {slug:curPos+"-before"};
+  if(pos&&(doggyTerm||missionaryTerm||doggyLoose||missionaryLoose)){
+    if(pos===curPos&&cur) return {stay:true};
+    return {slug:pos+(inserted?"-thrust":"-before")};
+  }
+  if(F(/繼續|继续|快啲|快点|用力|大力啲|唔好停|不要停|深啲|慢啲|慢点|輕啲|就係咁|keepgoing|faster|harder/)){
+    if(cur&&cur.endsWith("-before")) return {slug:cur.replace("-before","-thrust")};
+    return cur?{stay:true}:null;
+  }
+  if(cur&&F(/唔好|不要|唔要|別|别/)) return {stay:true};
+  return null;
+}
+function detectSexMode(text,fallbackText){
+  if(!ADULT_MODE) return false;
+  let r=resolveSexMode(text,sexMode);
+  if(!r&&fallbackText) r=resolveSexMode(fallbackText,sexMode);
+  if(!r) return false;
+  if(r.stop){ if(sexMode) setSexMode(null); return true; }
+  if(r.stay) return true;
+  if(r.slug){ setSexMode(r.slug); return true; }
+  return false;
+}
+$("sex-exit").addEventListener("click",()=>setSexMode(null));
+$("sex-chat-toggle").addEventListener("click",(e)=>{e.stopPropagation();setSexChatHidden(!sexChatHidden);});
+const SEX_LABELS={"handjob":"手交","handjob-glans-lick":"手交加奶龜頭","glans-lick":"奶龜頭","blowjob":"口交","deepthroat":"深喉","oral-ejaculation":"口爆","facial":"顏射","face-slap":"跪地打臉","ball-sucking":"吮吸蛋蛋","missionary-before":"傳教士未插入","missionary-thrust":"傳教士抽插","missionary-creampie":"傳教士內射","missionary-pullout-ejaculation":"傳教士拔射","doggy-before":"後入未插入","doggy-thrust":"後入抽插","doggy-creampie":"後入內射","doggy-pullout-ejaculation":"後入拔射","paizuri":"乳交","paizuri-ejaculation":"乳交射精","paizuri-glans-lick":"乳交加奶龜頭","paizuri-blowjob":"乳交加口交","paizuri-oral-ejaculation":"乳交口爆"};
+const recallGrid=$("recall-grid");
+for(const [slug,,once] of [...SEX_MODES].reverse()){const b=document.createElement("button");b.className="recall-item";b.textContent=SEX_LABELS[slug]||slug;b.addEventListener("click",()=>{$("recall-gallery").classList.add("hidden");setSexMode(slug,once);});b.addEventListener("touchstart",()=>{const pv=document.createElement("video");pv.preload="metadata";pv.muted=true;pv.playsInline=true;pv.src=`/assets/sex/${slug}.mp4?v=69`;pv.load();},{passive:true,once:true});recallGrid.appendChild(b);}
+$("recall-btn").addEventListener("click",()=>$("recall-gallery").classList.remove("hidden"));
+$("recall-close").addEventListener("click",()=>$("recall-gallery").classList.add("hidden"));
+
+async function sendMessage(text, clientId) {
+  if (sending) return;
+  sending = true; noteActivity();
+  sceneEl.classList.add("thinking");
+  $("typing").classList.remove("hidden");
+  try {
+    const data = await api("/api/chat", { method: "POST", body: JSON.stringify({ text, clientId }) });
+    lastFailed = null; $("toast").classList.add("hidden");
+    renderMessage(data.reply);
+    const emo = (data.reply.emotion && data.reply.emotion !== "neutral")
+      ? data.reply.emotion : inferEmotion(`${text} ${data.reply.text || ""}`);
+    setEmotion(emo);
+    sayLine(data.reply.text || ""); detectSexMode(text,data.reply.text||""); if (hasAction(data.reply.text)) reactToAction();
+    sceneEl.classList.remove("bounce"); void sceneEl.offsetWidth; sceneEl.classList.add("bounce");
+    if (data.mediaMessage) { renderMessage(data.mediaMessage); showPolaroid(data.mediaMessage); }
+    scrollToBottom();
+  } catch (e) {
+    if (e.message !== "unauthorized") {
+      lastFailed = { text, clientId };
+      toast(/OpenRouter|成人模式額度/.test(e.message || "") ? e.message : "傳唔到，__COMPANION_NAME__嗰邊冇反應……", true);
+      sayLine("嗚……老公，人哋嗰邊收唔到，你再講多次啦。");
+    }
+  } finally {
+    sending = false;
+    sceneEl.classList.remove("thinking");
+    $("typing").classList.add("hidden");
+  }
+}
+async function clearChatCommand(input) {
+  if (sending) return;
+  sending = true; noteActivity();
+  input.value = ""; input.style.height = "auto";
+  try {
+    await api("/api/clear-chat", { method: "POST", body: "{}" });
+    $("timeline").innerHTML = "";
+    setLastUserLine("");
+    sayLine("", false);
+    hidePolaroid();
+    setSexMode(null);
+    lastFailed = null;
+    $("toast").classList.add("hidden");
+    const badge = $("unread-badge");
+    badge.textContent = "0"; badge.classList.add("hidden");
+    toast("對話已清除。", false);
+  } catch (e) {
+    if (e.message !== "unauthorized") {
+      input.value = "/clear";
+      toast("清除唔到，試多次啦。", false);
+    }
+  } finally {
+    sending = false;
+  }
+}
+function submitComposer() {
+  const input = $("composer-input");
+  const text = input.value.trim();
+  if (!text || sending) return;
+  if (/^\/clear$/i.test(text)) { clearChatCommand(input); return; }
+  input.value = ""; input.style.height = "auto";
+  renderMessage({ role: "user", text, created_at: new Date().toISOString() });
+  setLastUserLine(text);
+  const guess = inferEmotion(text);
+  if (guess !== "neutral" && !visualBusy) setEmotion(guess);
+  if (hasAction(text)) reactToAction();
+  detectSexMode(text);
+  scrollToBottom();
+  const clientId = (crypto.randomUUID && crypto.randomUUID()) || `${Date.now()}-${Math.random()}`;
+  sendMessage(text, clientId);
+}
+
+/* ---------- login / composer ---------- */
+async function doLogin() {
+  const pin = $("pin").value.trim();
+  if (!pin) return;
+  try {
+    const res = await fetch("/api/login", { method: "POST",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ pin }) });
+    if (!res.ok) throw new Error("bad pin");
+    $("login-error").classList.add("hidden"); $("pin").value = "";
+    showApp(); await loadHistory();
+  } catch { $("login-error").classList.remove("hidden"); }
+}
+$("login-btn").addEventListener("click", doLogin);
+$("pin").addEventListener("keydown", (e) => { if (e.key === "Enter") doLogin(); });
+$("send-btn").addEventListener("click", submitComposer);
+const composer = $("composer-input");
+composer.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submitComposer(); }
+});
+composer.addEventListener("input", (e) => {
+  noteActivity();
+  e.target.style.height = "auto";
+  e.target.style.height = `${Math.min(e.target.scrollHeight, 112)}px`;
+});
+composer.addEventListener("focus", () => {
+  noteActivity();
+  sceneEl.classList.add("listening");
+  if (!visualBusy) setExpression(currentEmotion === "neutral" ? "happy" : currentEmotion);
+});
+composer.addEventListener("blur", () => {
+  sceneEl.classList.remove("listening");
+  if (!visualBusy) setExpression(currentEmotion);
+});
+$("toast-retry").addEventListener("click", async () => {
+  if (!lastFailed || sending || $("toast-retry").disabled) return;
+  setRetryState(true); // instant pressed feedback before any network wait
+  $("toast-text").textContent = "重試緊……__COMPANION_NAME__諗緊點覆你。";
+  clearTimeout(toast._timer);
+  await sendMessage(lastFailed.text, lastFailed.clientId);
+  // success: toast hidden by sendMessage; failure: toast(...,true) re-enables.
+  // Either way reset here so the button never stays stuck disabled.
+  setRetryState(false);
+});
+
+/* ---------- settings ---------- */
+function openDrawer() {
+  $("drawer").classList.remove("hidden");
+  $("drawer-backdrop").classList.remove("hidden");
+  loadStatus(); loadFacts();
+}
+function closeDrawer() {
+  $("drawer").classList.add("hidden");
+  $("drawer-backdrop").classList.add("hidden");
+}
+$("settings-btn").addEventListener("click", openDrawer);
+$("drawer-close").addEventListener("click", closeDrawer);
+$("drawer-backdrop").addEventListener("click", closeDrawer);
+
+async function loadStatus() {
+  try {
+    const s = await api("/api/status");
+    $("status-box").innerHTML = [
+      `自拍池：${s.poolSelfies} 張`, `自拍片池：${s.poolVideos} 段`,
+      `今日自拍：${s.todaySelfieDelivered ? "已傳送" : (s.todaySelfieStatus === "missed" ? "池空，今日冇得傳" : "今晚傳")}`,
+      `付費模型今日／本月：${s.paidCallsToday} ／ ${s.paidCallsMonth} 次`,
+      `免費模型：${s.freeModel}`, `後備模型：${s.fallbackModel}`,
+    ].join("<br>");
+  } catch { $("status-box").textContent = "載入唔到狀態。"; }
+}
+async function loadFacts() {
+  try {
+    const data = await api("/api/facts");
+    const list = $("facts-list"); list.innerHTML = "";
+    if (!data.facts.length) list.innerHTML = '<li class="muted">未有，傾多啲佢就會記住你。</li>';
+    for (const f of data.facts) {
+      const li = document.createElement("li");
+      const span = document.createElement("span"); span.textContent = f.text;
+      const del = document.createElement("button");
+      del.className = "del"; del.textContent = "✕"; del.setAttribute("aria-label", "刪除");
+      del.addEventListener("click", async () => {
+        await api(`/api/facts/${f.id}`, { method: "DELETE" }).catch(() => {});
+        loadFacts();
+      });
+      li.append(span, del); list.appendChild(li);
+    }
+  } catch { /* keep stale */ }
+}
+$("fact-add").addEventListener("click", async () => {
+  const input = $("fact-input"); const text = input.value.trim();
+  if (!text) return;
+  try {
+    await api("/api/facts", { method: "POST", body: JSON.stringify({ text }) });
+    input.value = ""; loadFacts();
+  } catch { toast("加唔到，試多次啦。", false); }
+});
+$("export-btn").addEventListener("click", async () => {
+  try {
+    const res = await fetch("/api/export");
+    if (!res.ok) throw new Error("export failed");
+    const blob = await res.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = "companion-export.json"; a.click();
+    URL.revokeObjectURL(a.href);
+  } catch { toast("匯出失敗。", false); }
+});
+$("wipe-btn").addEventListener("click", async () => {
+  if (!confirm("真係刪除全部對話、記憶同媒體池？冇得還原㗎。")) return;
+  if (prompt("打 WIPE 確認刪除") !== "WIPE") return;
+  try {
+    await api("/api/wipe", { method: "POST", body: JSON.stringify({ confirm: "WIPE" }) });
+    closeDrawer(); await loadHistory();
+    toast("刪晒啦，__COMPANION_NAME__由零開始陪你。", false);
+  } catch { toast("刪除失敗。", false); }
+});
+$("logout-btn").addEventListener("click", async () => {
+  await fetch("/api/logout", { method: "POST" }).catch(() => {});
+  closeDrawer(); showLogin();
+});
+
+/* ---------- init ---------- */
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js?v=77", { updateViaCache: "none" })
+    .then((reg) => reg.update()).catch(() => {});
+  let __swReloaded = sessionStorage.getItem("companion-sw-v78");
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!__swReloaded) { sessionStorage.setItem("companion-sw-v78", "1"); location.reload(); }
+  });
+}
+try{$("scene").classList.remove("live2d");}catch(e){}
+loadHistory().then(showApp).catch(() => showLogin());

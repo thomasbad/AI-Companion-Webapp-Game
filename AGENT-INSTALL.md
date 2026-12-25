@@ -1,0 +1,315 @@
+# AGENT-INSTALL — read this first, installing agent
+
+You are installing a private AI-companion PWA for your user, on **their own**
+Cloudflare + OpenRouter accounts. Nothing in this kit belongs to the person
+who shared it: no accounts, no PIN, no chat history, no character images.
+The character is created fresh from your user's answers.
+
+Work through the steps **in order**, hand-holding: explain each step in plain
+words before doing it, do everything you can yourself, and only ask the user
+for choices, account sign-ups, passwords/OTP/payment (which they always type
+themselves — never ask them to paste passwords, OTPs or card numbers to you),
+and final phone checks.
+
+## Step 0 — Language first (mandatory)
+
+- Detect the language your user normally writes in. **Conduct the whole
+  installation in that language**, including every question below.
+- Confirm once, briefly, in that language: e.g. "I'll set this up with you in
+  <language> — tell me if you'd rather use another." Then proceed.
+- The companion's dialogue language defaults to the same language; ask in
+  Step 2 whether they want a different one (e.g. chat in Japanese while
+  installing in English). Record both.
+- All UI text, captions, tap/idle lines and the system prompt you write must
+  be in the dialogue language. This file is in English only so any agent can
+  read it; do not make the user read English.
+
+## Step 1 — Explain what they're getting + costs (in their language)
+
+- A phone-first web app (add to home screen): animated character (breathing,
+  bust physics, blinking), chat with long-term memory, tap interactions,
+  optional daily selfie / twice-weekly video deliveries from a media pool,
+  optional outfit rotation, optional adult "sex mode" POV videos.
+- Hosting: Cloudflare Workers + D1 free tier = US$0 at personal scale.
+- Chat model: OpenRouter. Free models first; optional paid fallback with
+  strict caps (default 10/day, 100/month). Buying US$10 of OpenRouter credit
+  once permanently raises the free-model limit to 1,000 requests/day — offer
+  it as an option, never require it, and configure free-first so the credit
+  is preserved.
+- Character images/videos: generated with whatever image/video tools you
+  (the agent) have. State the expected count and any cost **before**
+  generating, get approval with a hard cap, stop before exceeding it.
+- Privacy: everything lives in the user's own accounts; PIN login; they can
+  export or wipe all data from inside the app. Adult content is optional and
+  off unless they choose it; the character is always an adult.
+
+## Step 2 — Questionnaire (ask in their language, in small batches)
+
+Ask 3–5 questions at a time, offer sensible defaults and examples, accept
+"you decide". Record every answer; you will write them into `config.json`.
+
+Batch A — mode + identity:
+0. **SFW mode or NSFW mode? Ask this first, before anything else.**
+   - **SFW mode**: wholesome/romantic companion. The right-edge toy
+     buttons, sex mode and recall gallery are hidden and disabled
+     (`"mode": "sfw"` in config.json; configure.py enforces it).
+   - **NSFW mode** (adults only): explicit chat, toy buttons, sex-mode POV
+     videos and recall gallery enabled (`"mode": "nsfw"`), subject to the
+     content level / limits / safe word in question 6.
+   Record the choice as `mode` in config.json. If they are unsure, explain
+   both, recommend SFW, and note they can reinstall in NSFW mode later.
+1. Companion's name? App name (home-screen label)?
+2. Dialogue language (default: their language)? Formal/casual register?
+   How should she address them (name / nickname / title)? How does she refer
+   to herself?
+3. Relationship: girlfriend / wife / maid / secret lover / other? Any
+   backstory or setting?
+
+Batch B — personality:
+4. Personality traits (e.g. clingy, teasing, shy, jealous-but-sweet,
+   obedient, bratty, gentle). Pick 3–5 + intensity.
+5. Reply style: length (short / medium / long), emoji frequency, action
+   descriptions in **...** on/off.
+6. Content level within the chosen mode: SFW = wholesome / romantic;
+   NSFW = sensual / explicit adult. If NSFW: which dynamics (e.g.
+   dominant/submissive), hard limits, safe word, and whether toy buttons /
+   sex-mode videos are wanted.
+
+Batch C — appearance:
+7. Look: age appearance (adult, e.g. 25), hair (colour/length/style), eyes,
+   body type, signature features (horns/wings/tail/ears/glasses/choker…),
+   art style (semi-realistic anime / anime / realistic / 3D).
+8. Default outfit + scene/background (bedroom, living room…).
+9. Extra outfits? How many (each outfit multiplies image count — see tiers).
+   Daily random outfit rotation on/off.
+
+Batch D — features & schedule:
+10. Daily selfie delivery? Time (default 22:00) + timezone. Weekly videos?
+    Which days (default Wed/Sat).
+11. Toy interaction buttons (adult only)? Sex mode POV videos (adult only,
+    needs video generation; 22 modes in the original)?
+12. PIN: they choose a 4–8 digit PIN (they type it into the secret prompt
+    themselves in Step 7; do not store it in config or chat history).
+
+Then summarise the full character sheet back to them in their language and
+get explicit confirmation before generating anything.
+
+## Step 3 — Write config.json
+
+`cp config.example.json config.json`, then fill every field:
+
+- `system_prompt`: write the complete character prompt **in the dialogue
+  language** from the questionnaire: identity, appearance, relationship,
+  personality, speech style, address/self-reference rules, content level and
+  limits, safe word behaviour, memory use, **action** description rules.
+  It MUST end with output-format rules equivalent to:
+  "Reply first. Then on its own last line write an emotion tag
+  [emotion:X] where X is one of neutral, happy, teasing, shy, jealous,
+  submissive, sleepy. If the user shared a fact worth remembering long-term,
+  add one line [fact:short fact] before the emotion tag; otherwise omit it."
+  (Write this in the dialogue language too; the tags themselves stay ASCII.)
+- Captions / tap / idle / zone lines / emotion labels: write 4–8 of each in
+  the dialogue language, in character. `toy_actions` (adult only): keys
+  egg/wand/whip/mouth/finger, each {emotion, impulse, vibrate[], lines[3]}.
+- `ui_translations`: map of original UI strings → dialogue-language strings.
+  Grep `public/index.html` and `public/app.js` for user-visible text and
+  translate every string (buttons, placeholders, toasts, aria-labels, login
+  text, drawer). The template UI ships in Cantonese; if the dialogue
+  language is Cantonese you may leave this empty.
+- `media_keywords`: words in their language that mean "send a selfie/video".
+- `outfits`: ["master"] plus one slug per extra outfit.
+- `mode`: `"sfw"` or `"nsfw"` from question 0. In SFW mode configure.py
+  forces `sex_mode_enabled`/`toy_buttons_enabled` off, sets
+  `ADULT_MODE=false` in app.js (sex-mode routing and toy interactions
+  disabled), hides the toy bar, sex-mode overlay and recall gallery in
+  index.html, and writes `CONTENT_MODE = "sfw"` to wrangler.toml so the
+  Worker never uses the NSFW model route. Write a wholesome/romantic
+  system prompt to match.
+- `sex_mode_enabled`: true only if mode is NSFW, they chose it AND you will generate the
+  videos (Step 6). If true, also translate `sex_labels` and rewrite the
+  regex patterns in `SEX_MODES` in public/app.js into their language
+  (slugs stay the same; patterns match their words for each act; keep the
+  order — specific before general).
+- Timezone, selfie time, video days, model choices, paid caps.
+
+Then run `python3 scripts/configure.py` (once, on this fresh copy). It
+generates src/character.js, patches names/language/outfits/blink defaults,
+and writes wrangler.toml + manifest. Verify: `node --check public/app.js`,
+`node --check src/index.js` (or your runtime's syntax check).
+
+## Step 4 — Accounts (hand-hold registration; user types secrets)
+
+Guide one at a time, in their language, waiting for "done" each time:
+
+1. **Cloudflare** (hosting, free): cloudflare.com → Sign up → verify email.
+   No payment method needed for Workers/D1 free tier; if a page asks for
+   one, help them find the free path instead of paying.
+2. **OpenRouter** (chat model): openrouter.ai → Sign up → Keys → Create key.
+   They keep the key for Step 7's secret prompt. Optional: buy US$10 credit
+   for the permanent 1,000/day free limit; if they do, also set the key's
+   own spending limit low (e.g. US$1) to preserve the rest.
+3. Install tools locally if missing: Node.js LTS, then
+   `npm install -g wrangler` (or use `npx wrangler`). `wrangler login`
+   opens the browser; the user approves with their Cloudflare account.
+
+Never ask the user to send you passwords, OTPs, card numbers, or API keys in
+chat. Keys go straight into `wrangler secret put` prompts (Step 7) typed by
+the user, or into their own password manager.
+
+## Step 5 — Create database + schema
+
+```
+wrangler d1 create ai-companion        # note the database_id it prints
+# put database_id into config.json, re-run is NOT possible after configure;
+# instead edit wrangler.toml database_id directly
+wrangler d1 execute ai-companion --remote --file=./schema.sql
+```
+
+(If they chose different worker/database names, use those consistently.)
+
+## Step 6 — Generate character assets (their character, fresh)
+
+Image spec: portrait 832×1216 or larger, same framing for every variant
+(seated/standing, upper body + thighs visible, looking at camera), plain
+consistent background baked in. Lock identity: generate 3–4 master
+candidates from the appearance answers, let the user pick, then derive all
+variants by reference-editing the locked master (same face/hair/features/
+outfit). QA every image: count arms/hands/legs/feet and their connections;
+extra/missing limbs or deformed fingers = regenerate. Subtle blush only.
+
+Tiers (quote counts + cost first, get approval):
+- **Minimal**: master + master-closed (eyes closed) + background + icons.
+  Chat/tap/breathing/blink work; expressions/poses fall back to master
+  only if you also copy master to each variant filename (recommended).
+- **Standard**: + 6 expressions (happy/teasing/shy/pout/love/sleepy) +
+  6 poses (lean/hair/kneel/side/lie/stretch), each with a closed-eye twin
+  = 26 images. Full blink/expression/pose behaviour.
+- **Wardrobe**: each extra outfit = its own main + closed (+12 variants
+  +12 closed if standard). Daily rotation + change-outfit button.
+- **Media pool** (for daily selfie/weekly video): selfie-angle images
+  (one arm extended holding phone, seduction/romantic action per content
+  level) target 12; 5s videos target 5. Upload with scripts/seed-pool.py.
+- **Sex mode** (adult, optional): 22 POV clips named by slug in SEX_MODES,
+  seamless loop, HEVC/H.264 faststart, correct aspect ratio, <700KB each
+  if stored via upload endpoint or any size as static files under
+  public/assets/sex/.
+
+File naming (public/assets/):
+- `hi/master.webp`, `hi/master-closed.webp`
+- `hi/expr-<key>.webp`, `hi/expr-<key>-closed.webp`
+- `hi/pose-<key>.webp`, `hi/pose-<key>-closed.webp`
+- extra outfit `<slug>`: `hi/<slug>.webp`, `hi/<slug>-closed.webp`,
+  `hi/<slug>-expr-<key>.webp` (+`-closed`), `hi/<slug>-pose-<key>.webp`
+  (+`-closed`)
+- `bedroom-bg.webp` (scene background), `icon-192.png`, `icon-512.png`,
+  `apple-touch-icon.png` (180×180)
+- sex mode: `sex/<slug>.mp4`
+
+WebP quality ~80, hi-res ~1664×2432 if source allows. Blink calibration
+defaults assume eyes near (0.451, 0.167); if blink shifts the face, measure
+the eye centre per variant and edit BLINK_EYE_DATA / BLINK_CAL_DATA rows in
+public/app.js (format documented above those constants). Test on the user's
+phone — sandbox checks do not prove phone behaviour. Risky display changes:
+test page first, integrate after their phone test passes, then delete the
+test page.
+
+## Step 7 — Secrets + deploy
+
+```
+wrangler secret put OPENROUTER_API_KEY   # user pastes their key
+wrangler secret put APP_PIN              # user types their chosen PIN
+wrangler secret put SESSION_SECRET       # any long random string
+wrangler secret put UPLOAD_TOKEN         # any long random string
+wrangler deploy
+```
+
+Generate SESSION_SECRET/UPLOAD_TOKEN for them (e.g. `openssl rand -hex 32`)
+and have them paste; never commit them. Deploy prints their URL:
+`https://<worker>.<their-subdomain>.workers.dev`.
+
+## Step 8 — Seed media pool (optional) + verify together
+
+- Pool: `SAYA_URL=<their url> UPLOAD_TOKEN=<token> python3 scripts/seed-pool.py selfie file.webp "variety json"` (see script header).
+- Verify with the user on their phone: open URL → PIN login → character
+  visible, breathing/blinking → send a chat message, reply in the dialogue
+  language with correct name/address → tap character → outfit button →
+  history/memory drawer → (adult) toy buttons / sex mode / recall gallery.
+- Add to home screen: iPhone Safari Share → Add to Home Screen; Android
+  Chrome menu → Install app. If an old shortcut exists, delete and re-add
+  to pick up name/icon.
+- Updates later: edit, bump `?v=` on app.js/styles.css in index.html and the
+  service-worker cache name, `wrangler deploy`, fully close/reopen shortcut.
+
+## If NSFW turns out to be impossible during installation
+
+If the user chose NSFW mode but you detect during installation that it
+cannot be delivered — e.g. every available chat model refuses explicit
+content in their language, your image/video generation tools block the
+required assets, a provider's terms forbid it, or the user cannot/will not
+complete a step it depends on — do not silently ship a broken NSFW mode
+and do not keep retrying the same blocked route. Instead, in their
+language:
+
+1. Explain plainly what is blocked and what you already tried.
+2. **Recommend switching to SFW mode**: same companion, name, personality,
+   memory, outfits, daily selfies/videos; only the toy buttons, sex mode
+   and recall gallery are hidden, and chat stays wholesome/romantic.
+3. Ask for their decision. If they accept, set `"mode": "sfw"` in
+   config.json (on a fresh copy if configure.py already ran), rewrite the
+   system prompt / captions / lines to SFW, and continue the install.
+4. If they decline, stop and report exactly what is missing rather than
+   deploying something that refuses them.
+
+## Latest fixes already included in this kit (do not regress)
+
+- **NSFW free-model routing**: ordinary chat tries Particle first (fast),
+  but Particle refuses explicit content — and a refusal in the user's
+  language must be detected, or it is shown as a normal reply and routing
+  stops. Explicit NSFW turns therefore try known-permissive free models
+  first (`NSFW_FREE_MODELS`: Nemotron Ultra/Lightning, Flint, then
+  `openrouter/free` twice since its pick is random), then a cheap paid
+  fallback (Dolphin Venice, then Cydonia) under caps (50/day, 500/month).
+  Summaries never spend paid credit. A US$0 per-key OpenRouter limit
+  blocks all paid models — surface that error, don't show a refusal.
+- **Sex-mode routing** (NSFW): state-aware resolver — user text first,
+  companion reply only as fallback; position/act continuity ("要射啦"
+  resolves by current mode), negation handling, combination acts first,
+  daily phrases ("插入USB", "射波") must not trigger. All clips loop.
+- **/clear**: typing `/clear` in chat wipes messages + summaries (memory
+  facts and media pool kept), exits sex mode, never sent to the model.
+- **Bounded debug log**: D1 ring buffer, max 300 rows, detail truncated
+  to 500 chars (~200KB cap), never logs chat text/PINs/tokens/keys.
+  After login: `GET /api/debug-log?limit=100`; `/api/status` shows
+  workerVersion + debug-log size. Check the log before guessing at bugs.
+- Sex-mode UI: mini toggle hides/shows the chat bar; backgrounding pauses
+  the video and the WebGL render; recall gallery preloads metadata.
+- Toy bar sits at top:44.5% so it never overlaps the chat bar.
+- Videos: HEVC/H.264 faststart, native aspect ratio (never stretch —
+  some clips are not 528x768), service worker never caches .mp4 or
+  private assets, only the shell + icons.
+- API calls time out at 60s; retry button shows pressed/spinner state.
+
+## Troubleshooting
+
+- Blank page: JS error — check element ids vs app.js, script order (script
+  tag must come after all DOM it touches), asset 404s in network tab.
+- Chat fails / companion refuses NSFW: check `/api/debug-log` first
+  (model.free.refused / model.nsfw.free_exhausted / paid key-limit
+  errors). OPENROUTER_API_KEY secret set? Key spending limit above US$0
+  if paid fallback is needed? If every free model refuses in their
+  language, see "If NSFW turns out to be impossible" above.
+- Videos black/blurry: re-encode H.264/HEVC faststart, native aspect ratio
+  (never stretch), higher bitrate; service worker must not cache .mp4.
+- Blink face-shift: recalibrate eye centre/calibration (Step 6).
+- Wrong language anywhere: grep for leftover template strings, add to
+  ui_translations on a fresh copy or edit directly, redeploy.
+
+## Rules that protect your user
+
+- Their accounts only; never deploy to, or ask for, the sharer's accounts.
+- Secrets never in chat, config, git, or screenshots.
+- Quote generation cost + cap before generating; stop before exceeding.
+- Deliver every generated image/video for their inspection, even flawed
+  ones, with problems stated; never silently delete.
+- Adult features only if explicitly chosen; character always adult;
+  safe word stops intimate dynamics immediately.

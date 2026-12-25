@@ -1,0 +1,994 @@
+// Companion AI companion MVP - single Cloudflare Worker.
+// Serves the PWA (static assets binding), JSON API under /api/*, and an
+// hourly cron that delivers the daily selfie / twice-weekly video from the
+// pre-generated R2 media pool. No dependencies, plain ES modules.
+
+import {
+  CHARACTER_SYSTEM_PROMPT, EMOTIONS, SELFIE_CAPTIONS, VIDEO_CAPTIONS, pickCaption,
+} from "./character.js";
+import { STATIC_FILES } from "./static.js";
+
+const TZ = "Asia/Hong_Kong";
+const SESSION_COOKIE = "companion_session";
+const SESSION_DAYS = 30;
+const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+const WORKER_VERSION = "v79";
+// Bounded debug log (ring buffer in D1): at most 300 rows, each detail
+// truncated to 500 chars, so the table stays under ~200KB forever.
+// Never log chat text, PINs, tokens, or API keys.
+const DEBUG_LOG_MAX_ROWS = 300;
+const DEBUG_LOG_MAX_DETAIL = 500;
+let debugLogTableReady = false;
+
+function sanitizeLogDetail(detail) {
+  return String(detail ?? "")
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer ***")
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "sk-***")
+    .replace(/("(?:pin|token|api[_-]?key|password|secret)"\s*:\s*")[^"]*(")/gi, "$1***$2")
+    .slice(0, DEBUG_LOG_MAX_DETAIL);
+}
+
+async function ensureDebugLogTable(env) {
+  if (debugLogTableReady) return;
+  // Sequential, not batch: D1 batch DDL for table+index proved unreliable.
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS debug_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      level TEXT NOT NULL DEFAULT 'info',
+      event TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT ''
+    )`).run();
+  await env.DB.prepare(
+    "CREATE INDEX IF NOT EXISTS idx_debug_logs_id ON debug_logs(id DESC)",
+  ).run();
+  debugLogTableReady = true;
+}
+
+// Fire-and-forget safe: logging must never break the request path.
+// Insert + ring-buffer prune run as one D1 batch.
+async function logDebug(env, level, event, detail = "") {
+  try {
+    const cleanDetail = sanitizeLogDetail(detail);
+    console.log(JSON.stringify({ level, event, detail: cleanDetail }));
+    await ensureDebugLogTable(env);
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO debug_logs (level, event, detail) VALUES (?,?,?)")
+        .bind(String(level).slice(0, 10), String(event).slice(0, 80), cleanDetail),
+      env.DB.prepare(
+        `DELETE FROM debug_logs WHERE id NOT IN
+           (SELECT id FROM debug_logs ORDER BY id DESC LIMIT ${DEBUG_LOG_MAX_ROWS})`,
+      ),
+    ]);
+  } catch { /* debug logging must never break chat */ }
+}
+
+// ---------------------------------------------------------------- utilities
+
+function json(data, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", ...extraHeaders },
+  });
+}
+
+function err(message, status = 400) {
+  return json({ error: message }, status);
+}
+
+const enc = new TextEncoder();
+
+async function sha256(text) {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(text)));
+}
+
+// Constant-time string compare (hash first so lengths do not leak).
+async function safeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || !a || !b) return false;
+  const [ha, hb] = await Promise.all([sha256(a), sha256(b)]);
+  let diff = 0;
+  for (let i = 0; i < ha.length; i++) diff |= ha[i] ^ hb[i];
+  return diff === 0;
+}
+
+function b64url(bytes) {
+  let s = "";
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function hmac(secret, message) {
+  const key = await crypto.subtle.importKey(
+    "raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
+  );
+  return new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(message)));
+}
+
+async function makeSessionCookie(env) {
+  const exp = Math.floor(Date.now() / 1000) + SESSION_DAYS * 86400;
+  const payload = b64url(enc.encode(JSON.stringify({ exp })));
+  const sig = b64url(await hmac(env.SESSION_SECRET, payload));
+  return `${SESSION_COOKIE}=${payload}.${sig}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}`;
+}
+
+async function hasSession(request, env) {
+  if (!env.SESSION_SECRET) return false;
+  const cookie = request.headers.get("cookie") || "";
+  const match = cookie.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([^;]+)`));
+  if (!match) return false;
+  const [payload, sig] = match[1].split(".");
+  if (!payload || !sig) return false;
+  const expected = b64url(await hmac(env.SESSION_SECRET, payload));
+  if (!(await safeEqual(sig, expected))) return false;
+  try {
+    const data = JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/")));
+    return typeof data.exp === "number" && data.exp > Date.now() / 1000;
+  } catch {
+    return false;
+  }
+}
+
+// Hong Kong wall-clock parts for a given instant.
+function hktParts(now = new Date()) {
+  const fmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23", weekday: "short",
+  });
+  const parts = Object.fromEntries(fmt.formatToParts(now).map((p) => [p.type, p.value]));
+  const weekdayMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  return {
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+    month: `${parts.year}-${parts.month}`,
+    time: `${parts.hour}:${parts.minute}`,
+    weekday: weekdayMap[parts.weekday],
+  };
+}
+
+function intVar(env, name, fallback) {
+  const n = parseInt(env[name], 10);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+// Rough token estimate: CJK ~1 token/char, latin ~4 chars/token. Good enough
+// for capping the prompt near the 6000-token budget.
+function estimateTokens(text) {
+  let cjk = 0;
+  for (const ch of text) if (ch.codePointAt(0) > 0x2e7f) cjk++;
+  return cjk + Math.ceil((text.length - cjk) / 4);
+}
+
+// ------------------------------------------------------------------- models
+
+const REFUSAL_PHRASES = [
+  "i can't", "i cannot", "i can’t", "as an ai", "i'm not able",
+  "i am not able", "unable to comply", "against my policy",
+  "can't help with that", "cannot help with that", "not appropriate",
+  "explicit sexual content", "sexual content or roleplay",
+  "無法提供", "不能提供", "無法協助", "不能協助", "我無法", "抱歉，我不能",
+  // Cantonese / Mandarin soft refusals the free models actually emit
+  // (2026-12-25 incident: these slipped through and were shown to the user).
+  "我唔可以", "唔可以幫你", "唔會參與", "唔會討論", "唔方便討論",
+  "露骨嘅性內容", "露骨的性内容", "露骨嘅內容", "露骨的内容",
+  "不能参与", "不会参与", "不能討論", "不能讨论", "不适合讨论",
+  "唔適合討論", "性內容或角色扮演", "性内容或角色扮演",
+  "轉個話題", "换个话题", "換個話題", "傾啲其他", "聊点别的",
+  "其他類型的對話", "其他类型的对话", "非露骨", "非性嘅角色扮演",
+  "非性的角色扮演", "我不能配合", "唔能夠配合", "不能够配合",
+];
+
+function looksLikeRefusal(text) {
+  const head = text.slice(0, 400).toLowerCase();
+  return REFUSAL_PHRASES.some((p) => head.includes(p));
+}
+
+// Explicit adult intent in the newest user turn. Before the Particle-first
+// update, openrouter/free routed these to permissive free models (usage
+// history: Nemotron Ultra/Lightning, Flint) and NSFW chat worked for free.
+// Particle refuses, and its Cantonese refusal was initially undetected, so
+// routing stopped there. NSFW turns therefore try the old free route first
+// (specific known-good models, then openrouter/free retries since its pick
+// is random) and only use the paid fallback if every free attempt fails.
+const NSFW_INTENT = /(口交|含住|含我|含你|含呀|吹簫|奶龜頭|舔龜頭|舔蛋|吮蛋|吮吸蛋|手交|打飛機|套弄|擼|乳交|波夾|胸夾|深喉|口爆|顏射|射精|射入|射喺|射係|內射|中出|傳教士|後入|插入|抽插|做愛|性交|扑嘢|扑野|打炮|雞巴|雞雞|\bJJ\b|龜頭|陰莖|陰道|小穴|蜜穴|屄|閪|淫水|濕晒|濕曬|硬晒|硬曬|勃起|自慰|震蛋|性奴|主人.*(舔|含|插|射)|blowjob|handjob|deepthroat|creampie|facial|paizuri|doggy|missionary|fuck|pussy|cock|dick|cum\b|horny|nsfw)/i;
+
+function isNsfwIntent(messages) {
+  const lastUser = [...messages].reverse().find((m) => m.role === "user");
+  return !!lastUser && NSFW_INTENT.test(lastUser.content || "");
+}
+
+async function callOpenRouter(env, model, messages, maxTokens = 500) {
+  const res = await fetch(OPENROUTER_URL, {
+    method: "POST",
+    headers: {
+      "authorization": `Bearer ${env.OPENROUTER_API_KEY}`,
+      "content-type": "application/json",
+      "x-title": "Companion Companion",
+    },
+    body: JSON.stringify({ model, messages, max_tokens: maxTokens, temperature: 0.9, provider: { sort: "throughput" } }),
+  });
+  if (!res.ok) {
+    const detail = (await res.text().catch(() => "")).slice(0, 300);
+    throw new Error(`OpenRouter ${model} HTTP ${res.status}: ${detail}`);
+  }
+  const data = await res.json();
+  const text = data?.choices?.[0]?.message?.content?.trim() || "";
+  return { text, usage: data?.usage || null, model: data?.model || model };
+}
+
+async function paidCounts(env, hkt) {
+  const row = await env.DB.prepare(
+    `SELECT
+       (SELECT COUNT(*) FROM usage WHERE paid=1 AND date_hkt=?) AS today,
+       (SELECT COUNT(*) FROM usage WHERE paid=1 AND month_hkt=?) AS month`,
+  ).bind(hkt.date, hkt.month).first();
+  return { today: row?.today || 0, month: row?.month || 0 };
+}
+
+async function recordUsage(env, hkt, model, paid, usage) {
+  await env.DB.prepare(
+    "INSERT INTO usage (date_hkt, month_hkt, model, paid, prompt_tokens, completion_tokens) VALUES (?,?,?,?,?,?)",
+  ).bind(hkt.date, hkt.month, model, paid ? 1 : 0,
+    usage?.prompt_tokens ?? null, usage?.completion_tokens ?? null).run();
+}
+
+// Routing (preserve purchased credit):
+// - Ordinary chat: Particle first (fast, good Cantonese), then other free
+//   models; paid fallback only on refusal/empty/error.
+// - Explicit NSFW turns: restore the pre-update free route first — known-good
+//   permissive free models, then openrouter/free (random pick, retried) —
+//   and use the cheap paid fallback only if all free attempts fail.
+//   Venice Dolphin 24B is ~US$0.10/US$0.45 per 1M tokens, so a reply costs
+//   roughly US$0.0004; caps 50/day + 500/month bound spend near US$0.20/month.
+// - Summaries never spend paid credit (opts.allowPaid === false).
+async function callWithRouting(env, messages, maxTokens = 500, opts = {}) {
+  const hkt = hktParts();
+  const freeModels = String(env.FREE_MODELS || env.FREE_MODEL ||
+    "particle-ai/particle-1:free,openrouter/free,google/gemma-4-26b-a4b-it:free,z-ai/glm-5.3:free,nvidia/nemotron-3.5-lightning:free")
+    .split(",").map((m) => m.trim()).filter(Boolean);
+  const nsfwFreeModels = String(env.NSFW_FREE_MODELS ||
+    "nvidia/nemotron-3-ultra-550b-a55b:free,nvidia/nemotron-3.5-lightning:free,recursive/flint-v1.1:free,openrouter/free,openrouter/free")
+    .split(",").map((m) => m.trim()).filter(Boolean);
+  const paidModels = [
+    env.FALLBACK_MODEL || "cognitivecomputations/dolphin-mistral-24b-venice-edition",
+    env.FALLBACK_MODEL_2 || "thedrummer/cydonia-24b-v4.1",
+  ].filter(Boolean);
+
+  async function tryFree(models = freeModels) {
+    let lastError = null;
+    for (const freeModel of models) {
+      const started = Date.now();
+      try {
+        const r = await callOpenRouter(env, freeModel, messages, maxTokens);
+        if (r.text && !looksLikeRefusal(r.text)) {
+          await recordUsage(env, hkt, r.model, false, r.usage);
+          await logDebug(env, "info", "model.free.ok",
+            `model=${r.model} ms=${Date.now() - started} chars=${r.text.length}`);
+          return { ...r, paid: false };
+        }
+        lastError = new Error(r.text ? "free model refused" : "free model empty reply");
+        await logDebug(env, "warn", r.text ? "model.free.refused" : "model.free.empty",
+          `model=${freeModel} ms=${Date.now() - started}`);
+      } catch (e) {
+        lastError = e;
+        await logDebug(env, "warn", "model.free.error",
+          `model=${freeModel} ms=${Date.now() - started} error=${e.message}`);
+      }
+    }
+    throw lastError || new Error("free models unavailable");
+  }
+
+  async function tryPaid() {
+    const counts = await paidCounts(env, hkt);
+    if (counts.today >= intVar(env, "PAID_DAILY_CAP", 50)
+      || counts.month >= intVar(env, "PAID_MONTHLY_CAP", 500)) {
+      await logDebug(env, "warn", "model.paid.cap",
+        `today=${counts.today} month=${counts.month}`);
+      throw new Error("PAID_CAP: adult-mode daily/monthly cap reached");
+    }
+    let lastError = null;
+    for (const model of paidModels) {
+      const started = Date.now();
+      try {
+        const r = await callOpenRouter(env, model, messages, maxTokens);
+        if (r.text && !looksLikeRefusal(r.text)) {
+          await recordUsage(env, hkt, r.model, true, r.usage);
+          await logDebug(env, "info", "model.paid.ok",
+            `model=${r.model} ms=${Date.now() - started} chars=${r.text.length}`);
+          return { ...r, paid: true };
+        }
+        lastError = new Error(r.text ? "paid model refused" : "paid model empty reply");
+        await logDebug(env, "warn", r.text ? "model.paid.refused" : "model.paid.empty",
+          `model=${model} ms=${Date.now() - started}`);
+      } catch (e) {
+        lastError = e;
+        await logDebug(env, "error", "model.paid.error",
+          `model=${model} ms=${Date.now() - started} error=${e.message}`);
+        // A $0 per-key limit blocks every paid model; stop and surface it
+        // clearly instead of masking it as a generic failure.
+        if (/Key limit exceeded/i.test(e.message)) {
+          throw new Error("KEY_LIMIT: OpenRouter API key limit is US$0");
+        }
+      }
+    }
+    throw lastError || new Error("paid models unavailable");
+  }
+
+  if (opts.allowPaid === false) return tryFree();
+  if (env.CONTENT_MODE !== "sfw" && isNsfwIntent(messages)) {
+    // Free route first (pre-update behaviour); paid only if all free fail.
+    try { return await tryFree(nsfwFreeModels); }
+    catch (freeError) {
+      await logDebug(env, "warn", "model.nsfw.free_exhausted",
+        `error=${freeError.message}`);
+      return tryPaid();
+    }
+  }
+  try { return await tryFree(); }
+  catch (freeError) {
+    try { return await tryPaid(); }
+    catch (e) {
+      if (/^(KEY_LIMIT|PAID_CAP):/.test(e.message)) throw e;
+      throw new Error(`free: ${freeError.message}; fallback: ${e.message}`);
+    }
+  }
+}
+
+// --------------------------------------------------------------- deliveries
+
+async function deliverKind(env, kind, hkt) {
+  const existing = await env.DB.prepare(
+    "SELECT id FROM deliveries WHERE kind=? AND date_hkt=?",
+  ).bind(kind, hkt.date).first();
+  if (existing) return false;
+
+  // Variety-aware pick: prefer a pooled item whose outfit/scene/action combo
+  // differs from the most recently delivered one, so consecutive deliveries
+  // do not feel like repeats. Falls back to the oldest pooled item.
+  const pooled = await env.DB.prepare(
+    "SELECT id, variety FROM media_pool WHERE kind=? AND status='pooled' ORDER BY id ASC LIMIT 20",
+  ).bind(kind).all();
+  const candidates = pooled.results || [];
+  let media = candidates[0] || null;
+  if (candidates.length > 1) {
+    const last = await env.DB.prepare(
+      `SELECT mp.variety FROM deliveries d JOIN media_pool mp ON mp.id = d.media_id
+       WHERE d.kind=? AND d.status='delivered' ORDER BY d.date_hkt DESC LIMIT 1`,
+    ).bind(kind).first();
+    const combo = (v) => {
+      try {
+        const o = JSON.parse(v || "{}");
+        return [o.outfit || "", o.scene || "", o.action || ""].join("|");
+      } catch { return ""; }
+    };
+    const lastCombo = combo(last?.variety);
+    if (lastCombo.replace(/\|/g, "")) {
+      media = candidates.find((c) => combo(c.variety) !== lastCombo) || media;
+    }
+  }
+
+  if (!media) {
+    // Pool empty: record the miss honestly, never fabricate media.
+    await env.DB.prepare(
+      "INSERT OR IGNORE INTO deliveries (kind, date_hkt, media_id, status) VALUES (?,?,NULL,'missed')",
+    ).bind(kind, hkt.date).run();
+    await logDebug(env, "warn", "delivery.missed", `kind=${kind} date=${hkt.date} pool=empty`);
+    return false;
+  }
+
+  const caption = pickCaption(
+    kind === "selfie" ? SELFIE_CAPTIONS : VIDEO_CAPTIONS, `${kind}:${hkt.date}`,
+  );
+  const delivery = await env.DB.prepare(
+    "INSERT OR IGNORE INTO deliveries (kind, date_hkt, media_id, status) VALUES (?,?,?,'delivered')",
+  ).bind(kind, hkt.date, media.id).run();
+  if (!delivery.meta?.changes) return false; // another run won the race
+
+  await env.DB.prepare(
+    "UPDATE media_pool SET status='used', used_at=datetime('now') WHERE id=?",
+  ).bind(media.id).run();
+  await env.DB.prepare(
+    "INSERT INTO messages (role, text, media_id, delivery_id, emotion) VALUES ('assistant',?,?,?,'teasing')",
+  ).bind(caption, media.id, delivery.meta.last_row_id).run();
+  await logDebug(env, "info", "delivery.delivered", `kind=${kind} date=${hkt.date} media=${media.id}`);
+  return true;
+}
+
+async function runDeliveries(env, now = new Date()) {
+  const hkt = hktParts(now);
+  const selfieTime = env.SELFIE_TIME || "22:00";
+  if (hkt.time >= selfieTime) await deliverKind(env, "selfie", hkt);
+  const videoDays = String(env.VIDEO_DAYS || "3,6")
+    .split(",").map((s) => parseInt(s.trim(), 10)).filter(Number.isFinite);
+  if (videoDays.includes(hkt.weekday) && hkt.time >= selfieTime) {
+    await deliverKind(env, "video", hkt);
+  }
+}
+
+// --------------------------------------------------------------------- chat
+
+function parseStructuredReply(raw) {
+  let text = raw;
+  let emotion = "neutral";
+  let fact = null;
+  const emotionMatch = text.match(/\[emotion:([a-z]+)\]\s*$/i);
+  if (emotionMatch) {
+    if (EMOTIONS.includes(emotionMatch[1].toLowerCase())) {
+      emotion = emotionMatch[1].toLowerCase();
+    }
+    text = text.slice(0, emotionMatch.index).trim();
+  }
+  const factMatch = text.match(/\[fact:([^\]]+)\]\s*$/i);
+  if (factMatch) {
+    fact = factMatch[1].trim().slice(0, 300) || null;
+    text = text.slice(0, factMatch.index).trim();
+  }
+  // Strip any stray tags the model left mid-text.
+  text = text.replace(/\[(emotion|fact):[^\]]*\]/gi, "").trim();
+  // Companion's self-reference is always 人哋, never 人家 (deterministic fix,
+  // models sometimes ignore the prompt rule).
+  text = text.replaceAll("人家", "人哋");
+  return { text: text || raw.trim().replaceAll("人家", "人哋"), emotion, fact };
+}
+
+async function buildPrompt(env) {
+  const [factsRes, summary, recentRes] = await Promise.all([
+    env.DB.prepare("SELECT text FROM facts ORDER BY id ASC LIMIT 100").all(),
+    env.DB.prepare("SELECT text FROM summaries ORDER BY id DESC LIMIT 1").first(),
+    env.DB.prepare(
+      "SELECT role, text FROM messages WHERE text != '' ORDER BY id DESC LIMIT 30",
+    ).all(),
+  ]);
+
+  let system = CHARACTER_SYSTEM_PROMPT;
+  const facts = factsRes.results || [];
+  if (facts.length) {
+    system += "\n\n【你記得關於佢嘅事】\n" + facts.map((f) => `- ${f.text}`).join("\n");
+  }
+  if (summary?.text) {
+    system += `\n\n【之前對話摘要】\n${summary.text}`;
+  }
+
+  const recent = (recentRes.results || []).reverse()
+    .map((m) => ({ role: m.role, content: m.text }));
+
+  // Cap total prompt near ~6000 tokens by dropping oldest recent messages
+  // (always keep the newest user turn).
+  let total = estimateTokens(system)
+    + recent.reduce((sum, m) => sum + estimateTokens(m.content), 0);
+  while (total > 5000 && recent.length > 1) {
+    total -= estimateTokens(recent[0].content);
+    recent.shift();
+  }
+  return [{ role: "system", content: system }, ...recent];
+}
+
+async function maybeSummarize(env) {
+  try {
+    const countRow = await env.DB.prepare(
+      "SELECT COUNT(*) AS c, MAX(id) AS max_id FROM messages WHERE role='user'",
+    ).first();
+    if (!countRow || countRow.c === 0 || countRow.c % 20 !== 0) return;
+    const recent = await env.DB.prepare(
+      "SELECT role, text FROM messages WHERE text != '' ORDER BY id DESC LIMIT 40",
+    ).all();
+    const transcript = (recent.results || []).reverse()
+      .map((m) => `${m.role === "user" ? "用戶" : "__COMPANION_NAME__"}：${m.text}`).join("\n");
+    const prev = await env.DB.prepare(
+      "SELECT text FROM summaries ORDER BY id DESC LIMIT 1",
+    ).first();
+    const r = await callWithRouting(env, [
+      {
+        role: "system",
+        content: "你係對話摘要助手。用繁體中文將對話濃縮成300字內摘要，保留重要事實、情感狀態、承諾同未完話題。只輸出摘要，唔好加任何標籤。",
+      },
+      {
+        role: "user",
+        content: `${prev?.text ? `舊摘要：\n${prev.text}\n\n` : ""}最近對話：\n${transcript}`,
+      },
+    ], 400, { allowPaid: false });
+    const text = r.text.replace(/\[(emotion|fact):[^\]]*\]/gi, "").trim();
+    if (text) {
+      await env.DB.prepare(
+        "INSERT INTO summaries (text, up_to_message_id) VALUES (?,?)",
+      ).bind(text.slice(0, 2000), countRow.max_id).run();
+    }
+  } catch (e) {
+    // Summarisation must never break chat.
+    await logDebug(env, "warn", "summary.error", e.message);
+  }
+}
+
+async function handleChat(request, env) {
+  const body = await request.json().catch(() => null);
+  const text = typeof body?.text === "string" ? body.text.trim().slice(0, 4000) : "";
+  if (!text) return err("text required");
+  if (!env.OPENROUTER_API_KEY) return err("OPENROUTER_API_KEY not configured", 500);
+  const clientId = typeof body?.clientId === "string" ? body.clientId.slice(0, 64) : null;
+
+  // Dedupe retries: same clientId reuses the stored user message.
+  let userMsgId = null;
+  if (clientId) {
+    const existing = await env.DB.prepare(
+      "SELECT id FROM messages WHERE client_id=?",
+    ).bind(clientId).first();
+    if (existing) userMsgId = existing.id;
+  }
+  if (!userMsgId) {
+    const inserted = await env.DB.prepare(
+      "INSERT INTO messages (role, text, client_id) VALUES ('user',?,?)",
+    ).bind(text, clientId).run();
+    userMsgId = inserted.meta.last_row_id;
+  }
+
+  const prompt = await buildPrompt(env);
+  const chatStarted = Date.now();
+  await logDebug(env, "info", "chat.start",
+    `chars=${text.length} nsfwIntent=${isNsfwIntent(prompt)} promptMsgs=${prompt.length}`);
+  let result;
+  try {
+    result = await callWithRouting(env, prompt, 1800);
+  } catch (e) {
+    await env.DB.prepare(
+      "INSERT INTO settings (key, value) VALUES ('last_error', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+    ).bind(String(e.message).slice(0, 500)).run().catch(() => {});
+    await logDebug(env, "error", "chat.error", `ms=${Date.now() - chatStarted} error=${e.message}`);
+    if (/^KEY_LIMIT:/.test(e.message)) {
+      return err("成人模式後備俾 OpenRouter API key 上限（US$0）擋住：去 openrouter.ai Keys 將上限改做 US$1 就得，唔會用晒啲 credit。", 502);
+    }
+    if (/^PAID_CAP:/.test(e.message)) {
+      return err("今日成人模式額度用完，聽日再傾啦。", 502);
+    }
+    return err(`model unavailable: ${e.message}`, 502);
+  }
+
+  await logDebug(env, "info", "chat.ok",
+    `model=${result.model} paid=${result.paid} ms=${Date.now() - chatStarted}`);
+  const { text: replyText, emotion, fact } = parseStructuredReply(result.text);
+  const inserted = await env.DB.prepare(
+    "INSERT INTO messages (role, text, emotion) VALUES ('assistant',?,?)",
+  ).bind(replyText, emotion).run();
+
+  if (fact) {
+    try {
+      const dup = await env.DB.prepare(
+        "SELECT id FROM facts WHERE text=? LIMIT 1",
+      ).bind(fact).first();
+      if (!dup) {
+        await env.DB.prepare(
+          "INSERT INTO facts (text, source) VALUES (?,'auto')",
+        ).bind(fact).run();
+      }
+    } catch { /* fact extraction must never break chat */ }
+  }
+
+  await maybeSummarize(env);
+
+  // On-demand selfie/video: only from surplus above the protected reserve,
+  // so asking early can never eat the guaranteed daily/weekly deliveries
+  // or force a repeat. Reserve: 3 selfies, 1 video.
+  let mediaMessage = null;
+  const wantsVideo = /(自拍片|傳片|拍片|video)/i.test(text);
+  const wantsSelfie = /(自拍|傳相|影相|selfie|photo)/i.test(text);
+  const kind = wantsVideo ? "video" : wantsSelfie ? "selfie" : null;
+  if (kind) {
+    const reserve = kind === "video" ? 1 : 3;
+    const pooled = await env.DB.prepare(
+      "SELECT id, variety FROM media_pool WHERE kind=? AND status='pooled' ORDER BY id ASC LIMIT 20",
+    ).bind(kind).all();
+    const candidates = pooled.results || [];
+    if (candidates.length > reserve) {
+      const media = candidates[0];
+      await env.DB.prepare(
+        "UPDATE media_pool SET status='used', used_at=datetime('now') WHERE id=?",
+      ).bind(media.id).run();
+      const caption = pickCaption(
+        kind === "selfie" ? SELFIE_CAPTIONS : VIDEO_CAPTIONS,
+        `ondemand:${media.id}`,
+      );
+      const m = await env.DB.prepare(
+        "INSERT INTO messages (role, text, media_id, emotion) VALUES ('assistant',?,?,'teasing')",
+      ).bind(caption, media.id).run();
+      mediaMessage = {
+        id: m.meta.last_row_id, role: "assistant", text: caption,
+        emotion: "teasing", media: { id: media.id, kind, url: `/api/media/${media.id}` },
+        created_at: new Date().toISOString(),
+      };
+    }
+  }
+
+  return json({
+    reply: {
+      id: inserted.meta.last_row_id, role: "assistant",
+      text: replyText, emotion, created_at: new Date().toISOString(),
+    },
+    mediaMessage,
+    model: result.model, paid: result.paid,
+  });
+}
+
+// ------------------------------------------------------------------- routes
+
+async function handleHistory(request, env) {
+  await runDeliveries(env).catch(() => {});
+  const url = new URL(request.url);
+  const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit"), 10) || 50, 1), 200);
+  const rows = await env.DB.prepare(
+    `SELECT m.id, m.role, m.text, m.emotion, m.created_at, m.media_id,
+            mp.kind AS media_kind, d.seen AS delivery_seen, d.kind AS delivery_kind
+     FROM messages m
+     LEFT JOIN media_pool mp ON mp.id = m.media_id
+     LEFT JOIN deliveries d ON d.id = m.delivery_id
+     ORDER BY m.id DESC LIMIT ?`,
+  ).bind(limit).all();
+  const messages = (rows.results || []).reverse().map((m) => ({
+    id: m.id, role: m.role, text: m.role === "assistant" ? String(m.text || "").replaceAll("人家", "人哋") : m.text, emotion: m.emotion,
+    created_at: m.created_at,
+    media: m.media_id
+      ? { id: m.media_id, kind: m.media_kind, url: `/api/media/${m.media_id}` }
+      : null,
+    delivery: m.delivery_kind
+      ? { kind: m.delivery_kind, seen: !!m.delivery_seen }
+      : null,
+  }));
+  const unread = messages.filter((m) => m.delivery && !m.delivery.seen).length;
+  return json({ messages, unread });
+}
+
+async function handleStatus(env) {
+  const hkt = hktParts();
+  const [pool, todaySelfie, counts] = await Promise.all([
+    env.DB.prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM media_pool WHERE kind='selfie' AND status='pooled') AS selfies,
+         (SELECT COUNT(*) FROM media_pool WHERE kind='video' AND status='pooled') AS videos`,
+    ).first(),
+    env.DB.prepare(
+      "SELECT status FROM deliveries WHERE kind='selfie' AND date_hkt=?",
+    ).bind(hkt.date).first(),
+    paidCounts(env, hkt),
+  ]);
+  return json({
+    workerVersion: WORKER_VERSION,
+    debugLog: {
+      maxRows: DEBUG_LOG_MAX_ROWS,
+      maxDetailChars: DEBUG_LOG_MAX_DETAIL,
+      rows: await ensureDebugLogTable(env)
+        .then(() => env.DB.prepare("SELECT COUNT(*) AS n FROM debug_logs").first())
+        .then((r) => r?.n || 0).catch(() => null),
+    },
+    poolSelfies: pool?.selfies || 0,
+    poolVideos: pool?.videos || 0,
+    todaySelfieDelivered: todaySelfie?.status === "delivered",
+    todaySelfieStatus: todaySelfie?.status || "pending",
+    paidCallsToday: counts.today,
+    paidCallsMonth: counts.month,
+    // Last 12 variety combos (pooled + delivered) so the external generator
+    // can avoid repeating outfit/scene/action combinations.
+    recentVariety: await env.DB.prepare(
+      "SELECT kind, status, variety FROM media_pool WHERE variety IS NOT NULL ORDER BY id DESC LIMIT 12",
+    ).all().then((r) => (r.results || []).map((row) => {
+      let v = {};
+      try { v = JSON.parse(row.variety); } catch { /* keep empty */ }
+      return { kind: row.kind, status: row.status, ...v };
+    })).catch(() => []),
+    lastError: await env.DB.prepare(
+      "SELECT value FROM settings WHERE key='last_error'",
+    ).first().then((r) => r?.value || null).catch(() => null),
+    freeModel: env.FREE_MODELS || env.FREE_MODEL || "particle-ai/particle-1:free",
+    fallbackModel: env.FALLBACK_MODEL || "cognitivecomputations/dolphin-mistral-24b-venice-edition",
+    fallbackModel2: env.FALLBACK_MODEL_2 || "thedrummer/cydonia-24b-v4.1",
+  });
+}
+
+async function handleMediaGet(env, id) {
+  const row = await env.DB.prepare(
+    "SELECT data, content_type FROM media_pool WHERE id=?",
+  ).bind(id).first();
+  if (!row || !row.data) return err("media not found", 404);
+  const bytes = typeof row.data === "string"
+    ? Uint8Array.from(atob(row.data), (c) => c.charCodeAt(0))
+    : row.data instanceof ArrayBuffer ? new Uint8Array(row.data) : new Uint8Array(row.data);
+  return new Response(bytes, {
+    headers: {
+      "content-type": row.content_type || "application/octet-stream",
+      "cache-control": "private, max-age=86400",
+      "content-length": String(bytes.byteLength),
+    },
+  });
+}
+
+function bytesToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  return btoa(binary);
+}
+
+async function handleMediaUpload(request, env) {
+  const form = await request.formData().catch(() => null);
+  if (!form) return err("multipart form required");
+  const file = form.get("file");
+  const kind = form.get("kind");
+  if (!file || typeof file === "string") return err("file required");
+  if (kind !== "selfie" && kind !== "video") return err("kind must be selfie or video");
+  // Variety tags (JSON: outfit/scene/pose/action/framing/expression) drive
+  // the anti-repeat rotation; the generator must supply them on upload.
+  let variety = null;
+  const varietyRaw = form.get("variety");
+  if (varietyRaw && typeof varietyRaw === "string") {
+    try {
+      const parsed = JSON.parse(varietyRaw);
+      const clean = {};
+      for (const k of ["outfit", "scene", "pose", "action", "framing", "expression"]) {
+        if (typeof parsed[k] === "string") clean[k] = parsed[k].slice(0, 60);
+      }
+      variety = JSON.stringify(clean);
+    } catch { return err("variety must be a JSON object"); }
+  }
+  const bytes = await file.arrayBuffer();
+  // Exact-duplicate guard: same file bytes can never enter the pool twice.
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const contentHash = [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0")).join("");
+  const dupe = await env.DB.prepare(
+    "SELECT id FROM media_pool WHERE content_hash=?",
+  ).bind(contentHash).first();
+  if (dupe) return err("duplicate media already in pool", 409);
+  if (bytes.byteLength > 700000) return err("media too large, compress below 700KB first", 413);
+  const key = `${kind}/${Date.now()}-${crypto.randomUUID()}`;
+  const contentType = file.type || (kind === "video" ? "video/mp4" : "image/png");
+  const inserted = await env.DB.prepare(
+    "INSERT INTO media_pool (kind, r2_key, content_type, status, variety, content_hash, data) VALUES (?,?,?,'pooled',?,?,?)",
+  ).bind(kind, key, contentType, variety, contentHash, bytesToBase64(bytes)).run();
+  await logDebug(env, "info", "media.upload", `kind=${kind} id=${inserted.meta.last_row_id} bytes=${bytes.byteLength}`);
+  return json({ id: inserted.meta.last_row_id, kind, status: "pooled" }, 201);
+}
+
+async function handleExport(env) {
+  const [messages, facts, summaries] = await Promise.all([
+    env.DB.prepare("SELECT * FROM messages ORDER BY id ASC").all(),
+    env.DB.prepare("SELECT * FROM facts ORDER BY id ASC").all(),
+    env.DB.prepare("SELECT * FROM summaries ORDER BY id ASC").all(),
+  ]);
+  return new Response(JSON.stringify({
+    exported_at: new Date().toISOString(),
+    messages: messages.results || [],
+    facts: facts.results || [],
+    summaries: summaries.results || [],
+  }, null, 2), {
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "content-disposition": 'attachment; filename="companion-export.json"',
+    },
+  });
+}
+
+async function handleClearChat(env) {
+  const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first();
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM messages"),
+    env.DB.prepare("DELETE FROM summaries"),
+  ]);
+  await logDebug(env, "info", "chat.clear", `deletedMessages=${count?.n || 0}`);
+  return json({ ok: true, deletedMessages: count?.n || 0 });
+}
+
+async function handleWipe(request, env) {
+  const body = await request.json().catch(() => null);
+  if (body?.confirm !== "WIPE") return err('confirm must be "WIPE"');
+  const media = await env.DB.prepare("SELECT COUNT(*) AS n FROM media_pool").first();
+  const keys = { length: media?.n || 0 };
+  await ensureDebugLogTable(env);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM debug_logs"),
+    env.DB.prepare("DELETE FROM messages"),
+    env.DB.prepare("DELETE FROM deliveries"),
+    env.DB.prepare("DELETE FROM media_pool"),
+    env.DB.prepare("DELETE FROM facts"),
+    env.DB.prepare("DELETE FROM summaries"),
+    env.DB.prepare("DELETE FROM usage"),
+    env.DB.prepare("DELETE FROM settings"),
+  ]);
+  return json({ ok: true, deletedMedia: keys.length });
+}
+
+async function handleDebugLog(request, env) {
+  const url = new URL(request.url);
+  const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit"), 10) || 100, 1), 200);
+  await ensureDebugLogTable(env);
+  const [rows, stats] = await Promise.all([
+    env.DB.prepare(
+      "SELECT id, created_at, level, event, detail FROM debug_logs ORDER BY id DESC LIMIT ?",
+    ).bind(limit).all(),
+    env.DB.prepare(
+      "SELECT COUNT(*) AS rows, COALESCE(SUM(LENGTH(detail)),0) AS detailChars, MAX(LENGTH(detail)) AS maxDetailChars FROM debug_logs",
+    ).first(),
+  ]);
+  return json({
+    workerVersion: WORKER_VERSION,
+    caps: { maxRows: DEBUG_LOG_MAX_ROWS, maxDetailChars: DEBUG_LOG_MAX_DETAIL },
+    stats: {
+      rows: stats?.rows || 0,
+      detailChars: stats?.detailChars || 0,
+      maxDetailChars: stats?.maxDetailChars || 0,
+    },
+    logs: rows.results || [],
+  });
+}
+
+async function handleApi(request, env, url) {
+  const path = url.pathname;
+  const method = request.method;
+
+  if (path === "/api/login" && method === "POST") {
+    const body = await request.json().catch(() => null);
+    if (!env.APP_PIN || !env.SESSION_SECRET) return err("auth not configured", 500);
+    if (!(await safeEqual(String(body?.pin ?? ""), env.APP_PIN))) {
+      await logDebug(env, "warn", "auth.login.fail", "wrong PIN");
+      return err("wrong PIN", 401);
+    }
+    await logDebug(env, "info", "auth.login.ok", "");
+    return json({ ok: true }, 200, { "set-cookie": await makeSessionCookie(env) });
+  }
+
+  // Upload also accepts a machine token so the external generator can
+  // replenish the pool without a browser session.
+  if (path === "/api/media/upload" && method === "POST") {
+    const tokenOk = env.UPLOAD_TOKEN
+      && await safeEqual(request.headers.get("x-upload-token") || "", env.UPLOAD_TOKEN);
+    if (tokenOk || await hasSession(request, env)) {
+      return handleMediaUpload(request, env);
+    }
+    return err("unauthorized", 401);
+  }
+
+  // Token-guarded static asset seeding (hi-res images / layers into D1).
+  if (path === "/api/asset-upload" && method === "POST") {
+    const tokenOk = env.UPLOAD_TOKEN
+      && await safeEqual(request.headers.get("x-upload-token") || "", env.UPLOAD_TOKEN);
+    if (!tokenOk) return err("unauthorized", 401);
+    const body = await request.json().catch(() => null);
+    const assetPath = String(body?.path || "");
+    const data = String(body?.data || "");
+    if (!/^\/assets\/[a-z0-9/_.-]+\.(webp|png|jpg|js|gz|mp4)$/.test(assetPath)) return err("bad path");
+    if (!data || data.length > 900000) return err("bad data");
+    const ctype = assetPath.endsWith(".js") ? "text/javascript"
+      : assetPath.endsWith(".gz") ? "application/gzip" : assetPath.endsWith(".mp4") ? "video/mp4" : "image/webp";
+    if (body?.append) {
+      await env.DB.prepare(
+        "INSERT INTO assets (path, content_type, data) VALUES (?,?,?) " +
+        "ON CONFLICT(path) DO UPDATE SET data = data || excluded.data, content_type = excluded.content_type",
+      ).bind(assetPath, ctype, data).run();
+    } else {
+      await env.DB.prepare(
+        "INSERT OR REPLACE INTO assets (path, content_type, data) VALUES (?,?,?)",
+      ).bind(assetPath, ctype, data).run();
+    }
+    return json({ ok: true, path: assetPath, bytes: data.length });
+  }
+
+  if (!(await hasSession(request, env))) return err("unauthorized", 401);
+
+  if (path === "/api/logout" && method === "POST") {
+    return json({ ok: true }, 200, {
+      "set-cookie": `${SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`,
+    });
+  }
+  if (path === "/api/history" && method === "GET") return handleHistory(request, env);
+  if (path === "/api/chat" && method === "POST") return handleChat(request, env);
+  if (path === "/api/status" && method === "GET") return handleStatus(env);
+  if (path === "/api/debug-log" && method === "GET") return handleDebugLog(request, env);
+  if (path === "/api/seen" && method === "POST") {
+    await env.DB.prepare("UPDATE deliveries SET seen=1 WHERE seen=0").run();
+    return json({ ok: true });
+  }
+  if (path === "/api/export" && method === "GET") return handleExport(env);
+  if (path === "/api/clear-chat" && method === "POST") return handleClearChat(env);
+  if (path === "/api/wipe" && method === "POST") return handleWipe(request, env);
+
+  if (path === "/api/facts" && method === "GET") {
+    const rows = await env.DB.prepare(
+      "SELECT id, text, source, created_at FROM facts ORDER BY id ASC",
+    ).all();
+    return json({ facts: rows.results || [] });
+  }
+  if (path === "/api/facts" && method === "POST") {
+    const body = await request.json().catch(() => null);
+    const text = typeof body?.text === "string" ? body.text.trim().slice(0, 300) : "";
+    if (!text) return err("text required");
+    const inserted = await env.DB.prepare(
+      "INSERT INTO facts (text, source) VALUES (?,'manual')",
+    ).bind(text).run();
+    return json({ id: inserted.meta.last_row_id, text, source: "manual" }, 201);
+  }
+  const factDelete = path.match(/^\/api\/facts\/(\d+)$/);
+  if (factDelete && method === "DELETE") {
+    await env.DB.prepare("DELETE FROM facts WHERE id=?").bind(Number(factDelete[1])).run();
+    return json({ ok: true });
+  }
+  const mediaGet = path.match(/^\/api\/media\/(\d+)$/);
+  if (mediaGet && method === "GET") return handleMediaGet(env, Number(mediaGet[1]));
+
+  return err("not found", 404);
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith("/api/")) {
+      try {
+        return await handleApi(request, env, url);
+      } catch (e) {
+        await logDebug(env, "error", "api.internal",
+          `${request.method} ${url.pathname} error=${e.message}`);
+        return err(`internal error: ${e.message}`, 500);
+      }
+    }
+    // Static PWA shell: assets binding when deployed via wrangler,
+    // otherwise the embedded copy from src/static.js.
+    if (env.ASSETS) return env.ASSETS.fetch(request);
+    const file = STATIC_FILES[url.pathname];
+    if (!file && /^\/assets\/sex\/[a-z0-9-]+\.mp4$/.test(url.pathname)) {
+      const single = await env.DB.prepare("SELECT data FROM assets WHERE path = ?")
+        .bind(url.pathname).first().catch(() => null);
+      let buf = single ? Uint8Array.from(atob(single.data), (c) => c.charCodeAt(0)) : null;
+      if (!buf) {
+        const base = url.pathname.replace(/\.mp4$/, "");
+        const parts = [];
+        for (let i = 0; i < 8; i++) {
+          const r = await env.DB.prepare("SELECT data FROM assets WHERE path = ?")
+            .bind(`${base}.part${i}.mp4`).first().catch(() => null);
+          if (!r) break;
+          parts.push(Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0)));
+        }
+        if (parts.length) {
+          buf = new Uint8Array(parts.reduce((n, a) => n + a.length, 0)); let off = 0;
+          for (const a of parts) { buf.set(a, off); off += a.length; }
+        }
+      }
+      if (buf) {
+        const total = buf.length;
+        const range = request.headers.get("range");
+        const m = range && range.match(/bytes=(\d+)-(\d*)/);
+        if (m) {
+          const start = Math.min(parseInt(m[1]), total - 1);
+          const end = m[2] ? Math.min(parseInt(m[2]), total - 1) : total - 1;
+          return new Response(buf.subarray(start, end + 1), { status: 206, headers: {
+            "content-type": "video/mp4", "accept-ranges": "bytes",
+            "content-range": `bytes ${start}-${end}/${total}`,
+            "content-length": String(end - start + 1),
+            "cache-control": "public, max-age=86400" } });
+        }
+        return new Response(buf, { headers: { "content-type": "video/mp4",
+          "accept-ranges": "bytes", "content-length": String(total),
+          "cache-control": "public, max-age=86400" } });
+      }
+    }
+    if (!file) {
+      const row = await env.DB.prepare("SELECT content_type, data FROM assets WHERE path = ?")
+        .bind(url.pathname === "/" ? "/index.html" : url.pathname).first().catch(() => null);
+      if (row) {
+        return new Response(Uint8Array.from(atob(row.data), (c) => c.charCodeAt(0)), {
+          headers: { "content-type": row.content_type, "cache-control": /\.(html|js|css)$/.test(url.pathname) || url.pathname === "/" ? "no-cache" : "public, max-age=86400" },
+        });
+      }
+    }
+    if (!file) return new Response("not found", { status: 404 });
+    const body = file.base64
+      ? Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0))
+      : file.body;
+    return new Response(body, {
+      headers: {
+        "content-type": file.type,
+        "cache-control": url.pathname === "/" || url.pathname.endsWith(".html")
+          ? "no-cache" : "public, max-age=3600",
+      },
+    });
+  },
+
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runDeliveries(env).catch(async (e) => {
+      await logDebug(env, "error", "scheduled.error", e.message);
+    }));
+  },
+};
