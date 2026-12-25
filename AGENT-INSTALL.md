@@ -80,8 +80,30 @@ Batch C — appearance:
    body type, signature features (horns/wings/tail/ears/glasses/choker…),
    art style (semi-realistic anime / anime / realistic / 3D).
 8. Default outfit + scene/background (bedroom, living room…).
-9. Extra outfits? How many (each outfit multiplies image count — see tiers).
-   Daily random outfit rotation on/off.
+9. **Asset options — ask both questions explicitly, one at a time, and
+   explain the image count and estimated cost of each before they decide:**
+   a. "Do you want the full expression + pose set, each with its own
+      closed-eye blink image?" (Recommended.) Yes = 6 expressions
+      (happy/teasing/shy/pout/love/sleepy) + 6 poses
+      (lean/hair/kneel/side/lie/stretch), every one with a matching
+      closed-eye twin, so chat emotion, tapping and blinking all change
+      the picture correctly: 24 images plus master + master-closed
+      (26 total). No = master + master-closed only; expressions/poses
+      fall back to the master image and only blinking animates.
+   b. "Do you want extra outfits beyond the default one?" If yes: how
+      many, and which styles (offer examples fitting the character and
+      content mode; let them pick or say "you decide"). Each extra outfit
+      needs its own main + closed-eye image (2), and if they said yes to
+      9a, its own 6 expressions + 6 poses each with closed-eye twins
+      (24 more, 26 per outfit in total) so nothing jumps back to the
+      default outfit when tapped or blinking. Also ask: daily random
+      outfit rotation on/off.
+   Record the answers in config.json as `asset_plan`:
+   `{"expressions_and_poses": true/false, "extra_outfits": <count>}`
+   and list every outfit slug in `outfits`. If they say yes to either,
+   Step 6 is mandatory guided work: you generate the full set with them,
+   QA it, and batch direct-upload it (Step 6/8) — never leave them to
+   produce or upload images themselves.
 
 Batch D — features & schedule:
 10. Daily selfie delivery? Time (default 22:00) + timezone. Weekly videos?
@@ -177,15 +199,42 @@ variants by reference-editing the locked master (same face/hair/features/
 outfit). QA every image: count arms/hands/legs/feet and their connections;
 extra/missing limbs or deformed fingers = regenerate. Subtle blush only.
 
-Tiers (quote counts + cost first, get approval):
-- **Minimal**: master + master-closed (eyes closed) + background + icons.
-  Chat/tap/breathing/blink work; expressions/poses fall back to master
-  only if you also copy master to each variant filename (recommended).
-- **Standard**: + 6 expressions (happy/teasing/shy/pout/love/sleepy) +
-  6 poses (lean/hair/kneel/side/lie/stretch), each with a closed-eye twin
-  = 26 images. Full blink/expression/pose behaviour.
-- **Wardrobe**: each extra outfit = its own main + closed (+12 variants
-  +12 closed if standard). Daily rotation + change-outfit button.
+Build exactly the set the user chose in question 9 (quote the final
+count + cost first, get approval with a hard cap, stop before exceeding):
+
+- **Always**: master + master-closed (eyes closed) + background + icons.
+- **If expressions/poses = yes**: + 6 expressions
+  (happy/teasing/shy/pout/love/sleepy) + 6 poses
+  (lean/hair/kneel/side/lie/stretch), **each with its own closed-eye
+  twin** = 26 images for the default outfit. Generate each closed-eye
+  twin by reference-editing its own open-eye variant (same outfit, pose,
+  framing, background; only the eyes close) — never reuse the master's
+  closed image for a variant, or blinking will shift the face.
+- **If expressions/poses = no**: copy master to each variant filename
+  (and master-closed to each `-closed` filename) so no request 404s.
+- **If extra outfits = yes**: repeat the same set per outfit — main +
+  closed, plus its 6 expressions + 6 poses with closed-eye twins when
+  9a was yes (26 images per outfit; 2 per outfit when 9a was no).
+  Total = 26 x (1 + extra outfits) with 9a, else 2 x (1 + extra
+  outfits), plus background/icons. Confirm outfit slugs are in
+  config.json `outfits` before running configure.py, so rotation,
+  blink tables and the change-outfit button cover every outfit.
+
+Guided generation workflow when either answer was yes:
+1. Lock the master first (3-4 candidates, user picks). Then generate
+   outfit mains, then expressions/poses per outfit, then every
+   closed-eye twin from its own variant — in batches, showing the user
+   contact sheets as each batch lands.
+2. QA every image before upload: count arms/hands/legs/feet and their
+   connections, identity/outfit consistency, eyes fully closed in twins.
+   Regenerate failures; deliver even flawed results for their inspection
+   with problems stated, never silently delete.
+3. Convert to the file naming below (WebP q~80, hi-res ~1664x2432) under
+   `public/assets/`, then batch direct-upload the whole tree in Step 8
+   with `scripts/seed-assets.py` — one request per file to the
+   token-guarded `/api/asset-upload` endpoint, straight into D1. Do not
+   upload images one-by-one through chat, and do not use chunked
+   connector writes that raise an approval card per chunk.
 - **Media pool** (for daily selfie/weekly video): selfie-angle images
   (one arm extended holding phone, seduction/romantic action per content
   level) target 12; 5s videos target 5. Upload with scripts/seed-pool.py.
@@ -227,9 +276,18 @@ Generate SESSION_SECRET/UPLOAD_TOKEN for them (e.g. `openssl rand -hex 32`)
 and have them paste; never commit them. Deploy prints their URL:
 `https://<worker>.<their-subdomain>.workers.dev`.
 
-## Step 8 — Seed media pool (optional) + verify together
+## Step 8 — Batch direct-upload assets + seed media pool + verify together
 
-- Pool: `SAYA_URL=<their url> UPLOAD_TOKEN=<token> python3 scripts/seed-pool.py selfie file.webp "variety json"` (see script header).
+- **Character assets (expressions/poses/closed-eye twins/outfits from
+  Step 6)**: after the first deploy (the upload endpoint needs the live
+  Worker + UPLOAD_TOKEN), batch direct-upload the whole asset tree:
+  `COMPANION_URL=<their url> UPLOAD_TOKEN=<token> python3 scripts/seed-assets.py public/assets/hi public/assets/bedroom-bg.webp public/assets/icon-192.png public/assets/icon-512.png public/assets/apple-touch-icon.png`
+  (add `public/assets/sex` when sex mode was generated). The script maps
+  each file to its served `/assets/...` path, uploads one file per
+  request, prints a per-file result and exits non-zero on any failure —
+  re-run it for failures only; re-uploading the same path overwrites.
+  Confirm the final line reports every file uploaded before verifying.
+- Pool: `COMPANION_URL=<their url> UPLOAD_TOKEN=<token> python3 scripts/seed-pool.py selfie file.webp "variety json"` (see script header).
 - Verify with the user on their phone: open URL → PIN login → character
   visible, breathing/blinking → send a chat message, reply in the dialogue
   language with correct name/address → tap character → outfit button →

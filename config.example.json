@@ -70,5 +70,9 @@
   },
   "mode": "sfw",
   "nsfw_free_models": "nvidia/nemotron-3-ultra-550b-a55b:free,nvidia/nemotron-3.5-lightning:free,recursive/flint-v1.1:free,openrouter/free,openrouter/free",
-  "fallback_model_2": "thedrummer/cydonia-24b-v4.1"
+  "fallback_model_2": "thedrummer/cydonia-24b-v4.1",
+  "asset_plan": {
+    "expressions_and_poses": true,
+    "extra_outfits": 0
+  }
 }
