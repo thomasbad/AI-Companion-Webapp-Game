@@ -76,5 +76,12 @@
     "extra_outfits": 0
   },
   "bust_jiggle_enabled": false,
-  "bust_centers": {}
+  "bust_centers": {},
+  "pin_text": {
+    "prompt": "Enter your PIN to come in.",
+    "button": "Come in",
+    "wrong": "Wrong PIN, try again.",
+    "lock_minutes": "Too many tries. Try again in about {minutes} minutes.",
+    "lock_seconds": "Too many tries. Try again in {seconds} seconds."
+  }
 }

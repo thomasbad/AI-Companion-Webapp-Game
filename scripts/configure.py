@@ -36,6 +36,27 @@ def patch(rel, fn):
 def js(v):
     return json.dumps(v, ensure_ascii=False)
 
+# ---- PIN page text: auto-translated by the installing agent into the
+# user's language system (script/variant included); see AGENT-INSTALL.md.
+PIN_DEFAULTS = {
+    "prompt": "主人，入 PIN 先入得嚟㗎。",
+    "button": "入去陪我",
+    "wrong": "PIN 唔啱，再試下啦。",
+    "lock_minutes": "試太多次啦，約 {minutes} 分鐘後再試。",
+    "lock_seconds": "試太多次啦，{seconds} 秒後再試。",
+}
+pin_text = {**PIN_DEFAULTS, **(cfg.get("pin_text") or {})}
+_lang = str(cfg.get("dialogue_language", "")).lower()
+if not cfg.get("pin_text") and not any(k in _lang for k in ("cantonese", "粵", "廣東", "广东")):
+    raise SystemExit("pin_text missing: translate the PIN page into the user's language system first (AGENT-INSTALL.md Step 3)")
+def pin_replace(t):
+    return (t.replace("__PIN_PROMPT__", pin_text["prompt"])
+             .replace("__PIN_BUTTON__", pin_text["button"])
+             .replace("__PIN_WRONG__", pin_text["wrong"])
+             .replace("__PIN_LOCK_MINUTES__", pin_text["lock_minutes"])
+             .replace("__PIN_LOCK_SECONDS__", pin_text["lock_seconds"])
+             .replace("__LANG_TAG__", cfg.get("lang_tag", "en")))
+
 # ---- src/character.js : generated from config (agent writes the prompt in
 # the user's dialogue language; see AGENT-INSTALL.md step 3)
 (ROOT / "src/character.js").write_text(
@@ -137,7 +158,7 @@ def fix_app(t):
     t = t.replace("__COMPANION_NAME__", name).replace("__APP_NAME__", app_name)
     for src, dst in (cfg.get("ui_translations") or {}).items():
         t = t.replace(src, dst)
-    return t
+    return pin_replace(t)
 patch("public/app.js", fix_app)
 
 # ---- public/index.html / sw.js
@@ -155,7 +176,7 @@ def fix_html(t):
         t = t.replace('id="toy-bar"', 'id="toy-bar" style="display:none"')
     for src, dst in (cfg.get("ui_translations") or {}).items():
         t = t.replace(src, dst)
-    return t
+    return pin_replace(t)
 patch("public/index.html", fix_html)
 patch("public/sw.js", lambda t: re.sub(r"companion-shell-v\d+", "companion-shell-v1", t))
 

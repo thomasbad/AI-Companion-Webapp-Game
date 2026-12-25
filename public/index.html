@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-Hant-HK">
+<html lang="__LANG_TAG__">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -21,11 +21,11 @@
   <div class="login-card">
     <img src="/assets/hi/master.webp" alt="__COMPANION_NAME__" class="login-avatar">
     <h1>__COMPANION_NAME__</h1>
-    <p class="muted">主人，入 PIN 先入得嚟㗎。</p>
+    <p class="muted">__PIN_PROMPT__</p>
     <input id="pin" type="password" inputmode="numeric" autocomplete="current-password"
            placeholder="PIN" aria-label="PIN" maxlength="64" enterkeyhint="go">
-    <button id="login-btn" class="primary">入去陪我</button>
-    <p id="login-error" class="error hidden">PIN 唔啱，再試下啦。</p>
+    <button id="login-btn" class="primary">__PIN_BUTTON__</button>
+    <p id="login-error" class="error hidden">__PIN_WRONG__</p>
   </div>
 </div>
 

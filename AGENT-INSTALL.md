@@ -150,10 +150,21 @@ get explicit confirmation before generating anything.
 - Captions / tap / idle / zone lines / emotion labels: write 4–8 of each in
   the dialogue language, in character. `toy_actions` (adult only): keys
   egg/wand/whip/mouth/finger, each {emotion, impulse, vibrate[], lines[3]}.
+- `pin_text`: **translate the PIN login page automatically — do not ask.**
+  From the language system the user is actually using (language + script/
+  variant, e.g. Traditional vs Simplified Chinese, Cantonese vs Mandarin,
+  ja/ko/en), write all five strings in that exact language system:
+  `prompt` (in-character line asking for the PIN), `button`, `wrong`
+  (wrong-PIN message), `lock_minutes` (keep the `{minutes}` placeholder)
+  and `lock_seconds` (keep `{seconds}`). Also set `lang_tag` to the
+  matching BCP-47 tag (e.g. `zh-Hant-HK`, `zh-Hans-CN`, `ja`, `en`) so
+  `<html lang>` and the manifest match. `configure.py` refuses to run
+  without `pin_text` for non-Cantonese users, so the PIN page can never
+  ship in the wrong language.
 - `ui_translations`: map of original UI strings → dialogue-language strings.
   Grep `public/index.html` and `public/app.js` for user-visible text and
-  translate every string (buttons, placeholders, toasts, aria-labels, login
-  text, drawer). The template UI ships in Cantonese; if the dialogue
+  translate every string (buttons, placeholders, toasts, aria-labels,
+  drawer). The PIN login page is handled separately via `pin_text` above. The template UI ships in Cantonese; if the dialogue
   language is Cantonese you may leave this empty.
 - `media_keywords`: words in their language that mean "send a selfie/video".
 - `outfits`: ["master"] plus one slug per extra outfit.

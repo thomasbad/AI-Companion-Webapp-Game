@@ -1506,8 +1506,8 @@ async function doLogin() {
       $("pin").value = "";
       const showLock = () => {
         $("login-error").textContent = secs >= 120
-          ? `試太多次啦，約 ${Math.ceil(secs / 60)} 分鐘後再試。`
-          : `試太多次啦，${secs} 秒後再試。`;
+          ? "__PIN_LOCK_MINUTES__".replace("{minutes}", Math.ceil(secs / 60))
+          : "__PIN_LOCK_SECONDS__".replace("{seconds}", secs);
         $("login-error").classList.remove("hidden");
       };
       showLock();
@@ -1527,7 +1527,7 @@ async function doLogin() {
     showApp(); await loadHistory();
   } catch {
     $("pin").value = "";
-    $("login-error").textContent = "PIN 唔啱，再試下啦。";
+    $("login-error").textContent = "__PIN_WRONG__";
     $("login-error").classList.remove("hidden");
   } finally {
     loginBusy = false;
