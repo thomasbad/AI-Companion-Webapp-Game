@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v86";
+const APP_VERSION = "v87";
 const ADULT_MODE = true; // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
 function dbgLog() {}
@@ -353,7 +353,7 @@ let poseIndex = -1, poseReturnTimer = null, interactionPoseTimer = null;
    LATEST one only (never stacked / rapid cycling). Body-motion damping
    stays 2.0s so the jiggle remains visible. Idle off 30s post-tap. */
 const VISUAL_LOCK_MS = 4200, POSE_HOLD_MS = 5000, FADE_MS = 700, FADE_DELAY_MS = 120;
-let visualBusy = false, visualSeqTimer = null, lastTapAt = 0;
+let visualBusy = false, visualSeqTimer = null, lastTapAt = 0, visualLockUntil = 0;
 let pendingVisual = null, calmUntil = 0; // calm: body motion damped, bust impulse untouched
 function cancelVisualTimers(){ clearTimeout(interactionPoseTimer); clearTimeout(poseReturnTimer); clearTimeout(exprTimer); clearTimeout(visualSeqTimer); interactionPoseTimer=poseReturnTimer=exprTimer=visualSeqTimer=null; }
 function preloadNextPose() {
@@ -388,11 +388,12 @@ function setEmotionLabel(emotion) { // scene tint + label only, NO image change
   $("emotion-label").textContent = EMOTION_LABELS[emotion];
 }
 function reactVisual(emotion, holdMs = POSE_HOLD_MS, impulse = 1, onStart = null) {
-  if (visualBusy) { // locked: queue latest only, replaces any earlier queued tap
+  if (visualBusy && Date.now() < visualLockUntil) { // locked: queue latest only
     pendingVisual = { emotion, holdMs, impulse, onStart };
     return false;
   }
-  visualBusy = true; lastTapAt = Date.now();
+  // v87: an expired/cancelled lock must never swallow taps forever
+  visualBusy = true; visualLockUntil = Date.now() + VISUAL_LOCK_MS; lastTapAt = Date.now();
   cancelVisualTimers(); clearTimeout(poseTimer);
   calmUntil = performance.now() + 2000; // damp body sway/breathing, keep jiggle
   setEmotionLabel(emotion);        // label only — image changes exactly once:
@@ -401,7 +402,7 @@ function reactVisual(emotion, holdMs = POSE_HOLD_MS, impulse = 1, onStart = null
   if (onStart) onStart();          // line/burst fire with the pose, not while queued
   returnToNeutral(holdMs);         // pose holds past unlock; next tap cancels return
   visualSeqTimer = setTimeout(() => {
-    visualBusy = false;
+    visualBusy = false; visualLockUntil = 0;
     if (pendingVisual) { const p = pendingVisual; pendingVisual = null;
       reactVisual(p.emotion, p.holdMs, p.impulse, p.onStart); }
   }, VISUAL_LOCK_MS);
@@ -679,6 +680,7 @@ async function changeOutfit() {
   try { localStorage.setItem("companion-outfit-override",
     JSON.stringify({ date: new Date().toDateString(), name: next })); } catch (e) {}
   cancelVisualTimers(); clearTimeout(poseTimer);
+  visualBusy = false; visualLockUntil = 0; pendingVisual = null; // v87: cancelled unlock timer left taps queued forever
   GL.blinkMix = 0; GL.blinkTarget = 0; GL.blinkKeyLoaded = null;
   setExpression(currentEmotion); scheduleEmotionReturn(currentEmotion);
   chestImpulse(.8);
@@ -1644,9 +1646,9 @@ $("logout-btn").addEventListener("click", async () => {
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js?v=85", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
-  let __swReloaded = sessionStorage.getItem("companion-sw-v86");
+  let __swReloaded = sessionStorage.getItem("companion-sw-v87");
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (!__swReloaded) { sessionStorage.setItem("companion-sw-v86", "1"); location.reload(); }
+    if (!__swReloaded) { sessionStorage.setItem("companion-sw-v87", "1"); location.reload(); }
   });
 }
 try{$("scene").classList.remove("live2d");}catch(e){}
