@@ -18,9 +18,10 @@ created fresh from your answers, guided by your own AI agent.
   self-talk, and `/clear` to wipe the conversation.
 - Daily outfit rotation (random each day, change-outfit button), optional
   daily selfie and twice-weekly video deliveries from a media pool.
-- **SFW mode or NSFW mode — you choose at install time.** SFW mode hides
-  the toy interaction buttons, sex mode and recall gallery. NSFW mode
-  (adults only) enables explicit chat with free-model-first routing, toy
+- **Emotional Support mode or Secret Lover mode — you choose at install
+  time.** Emotional Support mode hides the toy interaction buttons, sex
+  mode and recall gallery. Secret Lover mode (adults only) enables
+  explicit chat with free-model-first routing, toy
   buttons, dialogue/action-triggered POV sex-mode videos (all loop, with
   a recall gallery and a hide-chat toggle).
 - PIN login, export/wipe your data, bounded backend debug log
@@ -34,7 +35,8 @@ You don't install this by hand — give this repository link to your AI
 agent and say:
 
 > Please install this AI companion for me. Read the README and
-> AGENT-INSTALL.md first, ask me SFW or NSFW mode, then guide me step by
+> AGENT-INSTALL.md first, ask me Emotional Support mode or Secret Lover
+> mode, then guide me step by
 > step in my language.
 
 Your agent will: ask the mode first, then your companion's name,
@@ -42,8 +44,9 @@ personality, appearance and language; hand-hold you through registering
 your own Cloudflare and OpenRouter accounts (you always type passwords,
 OTP and keys yourself); generate the character images; deploy to your
 account; and verify with you on your phone (add to home screen).
-If NSFW turns out to be impossible with the available models/tools, the
-agent will explain and recommend switching to SFW mode instead of
+If Secret Lover mode turns out to be impossible with the available
+models/tools, the agent will explain and recommend switching to
+Emotional Support mode instead of
 shipping a broken install.
 
 Manual install (if you prefer): copy `config.example.json` to
@@ -67,8 +70,8 @@ Cloudflare 與 OpenRouter 帳戶。你的伴侶——名稱、性格、外貌、
 - 以你的語言聊天，具備長期記憶（事實與滾動摘要）、情緒標籤、
   `**動作**` 描寫、點擊／擁抱互動、自言自語，並可輸入 `/clear` 清除對話。
 - 每日隨機更換服裝（附換衣按鈕），可選由媒體池派送每日自拍與每週兩段影片。
-- **安裝時選擇 SFW 模式或 NSFW 模式。** SFW 模式會隱藏右側動作按鈕、
-  性愛模式與回想模式。NSFW 模式（只限成人）提供露骨對話（免費模型優先
+- **安裝時選擇情感支援模式或秘密情人模式。** 情感支援模式會隱藏右側動作
+  按鈕、性愛模式與回想模式。秘密情人模式（只限成人）提供露骨對話（免費模型優先
   路由）、動作按鈕，以及由對話／動作觸發的 POV 性愛模式影片（全部循環
   播放，附回想畫廊與隱藏聊天欄按鈕）。
 - PIN 登入、匯出／清除資料、後端有限大小的除錯記錄（最多 300 行，
@@ -81,13 +84,13 @@ Cloudflare 與 OpenRouter 帳戶。你的伴侶——名稱、性格、外貌、
 無須自行手動安裝——將此儲存庫連結交給你的 AI Agent，並告訴它：
 
 > 請協助我安裝這個 AI 伴侶。先閱讀 README 與 AGENT-INSTALL.md，詢問我
-> 選擇 SFW 還是 NSFW 模式，然後以我的語言逐步引導我完成。
+> 選擇情感支援模式還是秘密情人模式，然後以我的語言逐步引導我完成。
 
 你的 Agent 會：先詢問模式，再詢問伴侶的名稱、性格、外貌與語言；逐步帶領
 你註冊自己的 Cloudflare 與 OpenRouter 帳戶（密碼、OTP 與密鑰永遠由你
 親自輸入）；生成角色圖片；部署至你的帳戶；最後與你在手機上驗證（加入
-主畫面）。如果現有模型或工具無法實現 NSFW，Agent 會解釋原因並建議改用
-SFW 模式，不會交付一個損壞的安裝。
+主畫面）。如果現有模型或工具無法實現秘密情人模式，Agent 會解釋原因並建議
+改用情感支援模式，不會交付一個損壞的安裝。
 
 手動安裝（如有需要）：將 `config.example.json` 複製為 `config.json`
 並填寫，執行 `python3 scripts/configure.py`，建立 D1 資料庫並套用
@@ -114,10 +117,12 @@ questionnaire, config format, asset specs and troubleshooting are in
 2. Detect the language your user normally writes in and conduct the
    **entire** installation in that language. The companion's dialogue
    language defaults to the same; ask if they want a different one.
-3. **Ask SFW mode or NSFW mode first**, before name/personality/appearance.
-   SFW hides and disables the toy buttons, sex mode and recall gallery
-   (`"mode": "sfw"`). NSFW is adults-only explicit mode
-   (`"mode": "nsfw"`). Then work through the questionnaire in
+3. **Ask Emotional Support mode （情感支援模式） or Secret Lover mode
+   （秘密情人模式） first**, before name/personality/appearance, using
+   those names with the user (translated into their language), never
+   "SFW/NSFW mode". Emotional Support mode hides and disables the toy
+   buttons, sex mode and recall gallery (`"mode": "sfw"`). Secret Lover
+   mode is the adults-only explicit mode (`"mode": "nsfw"`). Then work through the questionnaire in
    AGENT-INSTALL.md Step 2 in small batches, summarise the character
    sheet, and get explicit confirmation before generating anything.
 4. Hand-hold registration of the **user's own** Cloudflare and
@@ -128,13 +133,14 @@ questionnaire, config format, asset specs and troubleshooting are in
 5. Quote image/video generation counts and cost with a hard cap before
    generating; QA every image (count arms/hands/legs/feet); deliver
    every result for the user's inspection, even flawed ones.
-6. If NSFW proves impossible during installation (models refuse in their
-   language, generation tools block the assets, provider terms), explain
-   what is blocked, **recommend switching to SFW mode**, and only
-   continue in NSFW if the user declines and the blocker can be resolved.
+6. If Secret Lover mode proves impossible during installation (models
+   refuse in their language, generation tools block the assets, provider
+   terms), explain what is blocked, **recommend switching to Emotional
+   Support mode**, and only continue in Secret Lover mode if the user
+   declines and the blocker can be resolved.
    Never silently ship a companion that refuses them.
 7. Deploy with `wrangler deploy`, verify together on the user's phone
    (PIN login, chat in their language, tap, outfit, history; adult
-   features only in NSFW mode), and help them add it to the home screen.
+   features only in Secret Lover mode), and help them add it to the home screen.
    For later bugs, check the bounded debug log (`GET /api/debug-log`)
    before guessing.

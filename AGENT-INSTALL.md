@@ -49,15 +49,22 @@ Ask 3–5 questions at a time, offer sensible defaults and examples, accept
 "you decide". Record every answer; you will write them into `config.json`.
 
 Batch A — mode + identity:
-0. **SFW mode or NSFW mode? Ask this first, before anything else.**
-   - **SFW mode**: wholesome/romantic companion. The right-edge toy
-     buttons, sex mode and recall gallery are hidden and disabled
-     (`"mode": "sfw"` in config.json; configure.py enforces it).
-   - **NSFW mode** (adults only): explicit chat, toy buttons, sex-mode POV
-     videos and recall gallery enabled (`"mode": "nsfw"`), subject to the
-     content level / limits / safe word in question 6.
+0. **Emotional Support mode （情感支援模式） or Secret Lover mode
+   （秘密情人模式）? Ask this first, before anything else.** Always call
+   the two modes by these names with the user, translated into their
+   language — never call them "SFW mode" or "NSFW mode" to the user.
+   (The internal config values stay `"sfw"` / `"nsfw"`.)
+   - **Emotional Support mode （情感支援模式）**: wholesome/romantic
+     companion. The right-edge toy buttons, sex mode and recall gallery
+     are hidden and disabled (`"mode": "sfw"` in config.json;
+     configure.py enforces it).
+   - **Secret Lover mode （秘密情人模式）** (adults only): explicit chat,
+     toy buttons, sex-mode POV videos and recall gallery enabled
+     (`"mode": "nsfw"`), subject to the content level / limits / safe
+     word in question 6.
    Record the choice as `mode` in config.json. If they are unsure, explain
-   both, recommend SFW, and note they can reinstall in NSFW mode later.
+   both, recommend Emotional Support mode, and note they can reinstall in
+   Secret Lover mode later.
 1. Companion's name? App name (home-screen label)?
 2. Dialogue language (default: their language)? Formal/casual register?
    How should she address them (name / nickname / title)? How does she refer
@@ -70,8 +77,9 @@ Batch B — personality:
    obedient, bratty, gentle). Pick 3–5 + intensity.
 5. Reply style: length (short / medium / long), emoji frequency, action
    descriptions in *...* (single asterisks) on/off.
-6. Content level within the chosen mode: SFW = wholesome / romantic;
-   NSFW = sensual / explicit adult. If NSFW: which dynamics (e.g.
+6. Content level within the chosen mode: Emotional Support mode =
+   wholesome / romantic; Secret Lover mode = sensual / explicit adult.
+   If Secret Lover mode: which dynamics (e.g.
    dominant/submissive), hard limits, safe word, and whether toy buttons /
    sex-mode videos are wanted.
 
@@ -102,8 +110,8 @@ Batch C — appearance:
       breathing and blinking stay on either way; jiggle adds spring
       motion to the character's bust when tapped / breathing. It is
       OFF by default and only enabled on an explicit yes — never assume
-      it from the content mode (SFW users may still choose it; NSFW
-      users may decline). Record `bust_jiggle_enabled: true/false`.
+      it from the content mode (Emotional Support users may still choose
+      it; Secret Lover users may decline). Record `bust_jiggle_enabled: true/false`.
       If yes, Step 6 bust calibration is mandatory: you locate the
       centres on their actual images and verify them (below); never
       ship the template's default centres on a different character.
@@ -149,14 +157,15 @@ get explicit confirmation before generating anything.
   language is Cantonese you may leave this empty.
 - `media_keywords`: words in their language that mean "send a selfie/video".
 - `outfits`: ["master"] plus one slug per extra outfit.
-- `mode`: `"sfw"` or `"nsfw"` from question 0. In SFW mode configure.py
+- `mode`: `"sfw"` (Emotional Support mode) or `"nsfw"` (Secret Lover
+  mode) from question 0. In Emotional Support mode configure.py
   forces `sex_mode_enabled`/`toy_buttons_enabled` off, sets
   `ADULT_MODE=false` in app.js (sex-mode routing and toy interactions
   disabled), hides the toy bar, sex-mode overlay and recall gallery in
   index.html, and writes `CONTENT_MODE = "sfw"` to wrangler.toml so the
-  Worker never uses the NSFW model route. Write a wholesome/romantic
+  Worker never uses the explicit-content model route. Write a wholesome/romantic
   system prompt to match.
-- `sex_mode_enabled`: true only if mode is NSFW, they chose it AND you will generate the
+- `sex_mode_enabled`: true only if mode is Secret Lover (`"nsfw"`), they chose it AND you will generate the
   videos (Step 6). If true, also translate `sex_labels` and rewrite the
   regex patterns in `SEX_MODES` in public/app.js into their language
   (slugs stay the same; patterns match their words for each act; keep the
@@ -334,23 +343,23 @@ and have them paste; never commit them. Deploy prints their URL:
 - Updates later: edit, bump `?v=` on app.js/styles.css in index.html and the
   service-worker cache name, `wrangler deploy`, fully close/reopen shortcut.
 
-## If NSFW turns out to be impossible during installation
+## If Secret Lover mode turns out to be impossible during installation
 
-If the user chose NSFW mode but you detect during installation that it
+If the user chose Secret Lover mode but you detect during installation that it
 cannot be delivered — e.g. every available chat model refuses explicit
 content in their language, your image/video generation tools block the
 required assets, a provider's terms forbid it, or the user cannot/will not
-complete a step it depends on — do not silently ship a broken NSFW mode
+complete a step it depends on — do not silently ship a broken Secret Lover mode
 and do not keep retrying the same blocked route. Instead, in their
 language:
 
 1. Explain plainly what is blocked and what you already tried.
-2. **Recommend switching to SFW mode**: same companion, name, personality,
+2. **Recommend switching to Emotional Support mode**: same companion, name, personality,
    memory, outfits, daily selfies/videos; only the toy buttons, sex mode
    and recall gallery are hidden, and chat stays wholesome/romantic.
 3. Ask for their decision. If they accept, set `"mode": "sfw"` in
    config.json (on a fresh copy if configure.py already ran), rewrite the
-   system prompt / captions / lines to SFW, and continue the install.
+   system prompt / captions / lines to Emotional Support mode, and continue the install.
 4. If they decline, stop and report exactly what is missing rather than
    deploying something that refuses them.
 
@@ -365,7 +374,7 @@ language:
   fallback (Dolphin Venice, then Cydonia) under caps (50/day, 500/month).
   Summaries never spend paid credit. A US$0 per-key OpenRouter limit
   blocks all paid models — surface that error, don't show a refusal.
-- **Sex-mode routing** (NSFW): state-aware resolver — user text first,
+- **Sex-mode routing** (Secret Lover mode): state-aware resolver — user text first,
   companion reply only as fallback; position/act continuity ("要射啦"
   resolves by current mode), negation handling, combination acts first,
   daily phrases ("插入USB", "射波") must not trigger. All clips loop.
@@ -415,11 +424,11 @@ language:
 
 - Blank page: JS error — check element ids vs app.js, script order (script
   tag must come after all DOM it touches), asset 404s in network tab.
-- Chat fails / companion refuses NSFW: check `/api/debug-log` first
+- Chat fails / companion refuses explicit content: check `/api/debug-log` first
   (model.free.refused / model.nsfw.free_exhausted / paid key-limit
   errors). OPENROUTER_API_KEY secret set? Key spending limit above US$0
   if paid fallback is needed? If every free model refuses in their
-  language, see "If NSFW turns out to be impossible" above.
+  language, see "If Secret Lover mode turns out to be impossible" above.
 - Videos black/blurry: re-encode H.264/HEVC faststart, native aspect ratio
   (never stretch), higher bitrate; service worker must not cache .mp4.
 - Blink face-shift: recalibrate eye centre/calibration (Step 6).
