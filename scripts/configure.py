@@ -119,6 +119,13 @@ def fix_app(t):
                 if depth == 0: break
             k += 1
         t = t[:j] + js(cfg["toy_actions"]) + t[k+1:]
+    if cfg.get("bust_jiggle_enabled"):
+        centers = cfg.get("bust_centers") or {}
+        assert centers.get("master"), "bust_jiggle_enabled requires calibrated bust_centers.master (AGENT-INSTALL.md Step 6)"
+        for key, vals in centers.items():
+            assert isinstance(vals, list) and len(vals) == 4 and all(isinstance(v,(int,float)) and 0 <= v <= 1 for v in vals), f"bad bust center {key}: {vals}"
+        t = t.replace("const BUST_JIGGLE_ENABLED = false;", "const BUST_JIGGLE_ENABLED = true;")
+        t = re.sub(r"const BUST_CENTERS = \{.*?\};", f"const BUST_CENTERS = {js(centers)};", t, flags=re.S)
     if mode == "sfw":
         t = t.replace("const ADULT_MODE = true;", "const ADULT_MODE = false;")
     if not cfg.get("sex_mode_enabled"):

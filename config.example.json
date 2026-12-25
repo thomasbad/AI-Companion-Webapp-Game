@@ -74,5 +74,7 @@
   "asset_plan": {
     "expressions_and_poses": true,
     "extra_outfits": 0
-  }
+  },
+  "bust_jiggle_enabled": false,
+  "bust_centers": {}
 }

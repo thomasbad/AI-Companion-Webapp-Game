@@ -98,6 +98,15 @@ Batch C — appearance:
       (24 more, 26 per outfit in total) so nothing jumps back to the
       default outfit when tapped or blinking. Also ask: daily random
       outfit rotation on/off.
+   c. "Do you want the bust-jiggle physics enabled?" Explain plainly:
+      breathing and blinking stay on either way; jiggle adds spring
+      motion to the character's bust when tapped / breathing. It is
+      OFF by default and only enabled on an explicit yes — never assume
+      it from the content mode (SFW users may still choose it; NSFW
+      users may decline). Record `bust_jiggle_enabled: true/false`.
+      If yes, Step 6 bust calibration is mandatory: you locate the
+      centres on their actual images and verify them (below); never
+      ship the template's default centres on a different character.
    Record the answers in config.json as `asset_plan`:
    `{"expressions_and_poses": true/false, "extra_outfits": <count>}`
    and list every outfit slug in `outfits`. If they say yes to either,
@@ -152,9 +161,13 @@ get explicit confirmation before generating anything.
   regex patterns in `SEX_MODES` in public/app.js into their language
   (slugs stay the same; patterns match their words for each act; keep the
   order — specific before general).
+- `bust_jiggle_enabled`: exactly as answered in 9c (default false).
+  `bust_centers`: `{}` when off; when on, filled in Step 6 calibration
+  BEFORE running configure.py (it refuses to enable jiggle without a
+  calibrated `master` centre).
 - Timezone, selfie time, video days, model choices, paid caps.
 
-Then run `python3 scripts/configure.py` (once, on this fresh copy). It
+If bust jiggle was chosen, generate the master/variant images and calibrate `bust_centers` first (Step 6 calibration), then run `python3 scripts/configure.py` (once, on this fresh copy). It
 generates src/character.js, patches names/language/outfits/blink defaults,
 and writes wrangler.toml + manifest. Verify: `node --check public/app.js`,
 `node --check src/index.js` (or your runtime's syntax check).
@@ -253,6 +266,29 @@ File naming (public/assets/):
 - `bedroom-bg.webp` (scene background), `icon-192.png`, `icon-512.png`,
   `apple-touch-icon.png` (180×180)
 - sex mode: `sex/<slug>.mp4`
+
+- **Bust-jiggle calibration (only if 9c = yes; skip entirely if no —
+  jiggle stays off, breathing/blinking unaffected)**: after generating
+  the images, locate the bust centres on the user's actual character,
+  per variant (poses/outfits move the bust; side/lie differ most):
+  1. `python3 scripts/calibrate-bust.py grid public/assets/hi/*.webp`
+     makes labelled 0.05-UV grid contact sheets. Visually inspect every
+     variant sheet yourself and read off each bust centre as
+     `[Lx, Ly, Rx, Ry]` in image UV (left/right from the viewer's side,
+     matching the template). Do not guess from the template defaults
+     and do not reuse the master centre for poses where the bust moved.
+  2. Write them into config.json `bust_centers` keyed by file stem
+     (`master`, `expr-happy`, `pose-side`, `<slug>`, `<slug>-pose-lean`, …).
+  3. Verify: `python3 scripts/calibrate-bust.py check config.json public/assets/hi`
+     draws crosshairs + weight ellipses. Inspect the sheets: crosshairs
+     must sit on each bust centre and ellipses cover the bust only —
+     not arms, waist or background (arms/background must stay still).
+     Fix any off-centre entry and re-check until every variant passes.
+  4. Only then run configure.py (it flips `BUST_JIGGLE_ENABLED` on and
+     writes your calibrated `BUST_CENTERS`; it refuses without them).
+  5. Phone test with the user: tap the character — bust springs, arms/
+     background/lace do not ghost or shift. If placement looks wrong on
+     the phone, recalibrate that variant; do not just raise amplitude.
 
 WebP quality ~80, hi-res ~1664×2432 if source allows. Blink calibration
 defaults assume eyes near (0.451, 0.167); if blink shifts the face, measure

@@ -414,6 +414,7 @@ function reactVisual(emotion, holdMs = POSE_HOLD_MS, impulse = 1, onStart = null
    offscreen canvas — no extra assets. Only current+incoming textures are
    kept on GPU (13 hi-res textures would risk iOS memory jetsam).
    Fallback: plain <img> if WebGL unavailable / context lost. */
+const BUST_JIGGLE_ENABLED = false; // set only by configure.py after explicit opt-in + calibration
 const BUST_CENTERS = { // [Lx,Ly,Rx,Ry] in image UV, approx per variant
   "master":[.405,.415,.558,.415], "expr-happy":[.405,.415,.558,.415],
   "expr-teasing":[.405,.415,.558,.415], "expr-shy":[.405,.415,.558,.415],
@@ -434,6 +435,7 @@ function makeMaskCanvas(name) {
   bg.addColorStop(0, "rgba(0,0,255,.9)"); bg.addColorStop(.55, "rgba(0,0,255,.45)");
   bg.addColorStop(1, "rgba(0,0,255,0)");
   x.fillStyle = bg; x.beginPath(); x.arc(0, 0, 256 * .30, 0, 7); x.fill(); x.restore();
+  if (!BUST_JIGGLE_ENABLED) return c; // breathing mask only; no bust weight
   const [lx, ly, rx, ry] = BUST_CENTERS[name] || BUST_CENTERS["master"];
   for (const [cx, cy, col] of [[lx, ly, "255,0,0"], [rx, ry, "0,255,0"]]) {
     x.save(); x.translate(cx * 256, cy * 374); x.scale(1, 374 / 256 * .72);
@@ -844,7 +846,7 @@ sceneEl.addEventListener("pointercancel", () => { clearTimeout(pressTimer); pres
 const bustSpring = { L:{y:0,vy:0,x:0,vx:0,py:0,px:0}, R:{y:0,vy:0,x:0,vx:0,py:0,px:0},
                      last:0, acc:0 };
 function chestImpulse(strength) {
-  if (reducedMotion) return;
+  if (reducedMotion || !BUST_JIGGLE_ENABLED) return;
   bustSpring.L.vy += 48 * strength;
   bustSpring.R.vy += 48 * strength * 1.05;
   bustSpring.L.vx += (Math.random() - .5) * 18 * strength;
@@ -920,7 +922,7 @@ function chestLoop(now) {
   const frameDt = Math.min(.05, Math.max(0, (now - (bustSpring.last || now)) / 1000));
   bustSpring.last = now;
   const disp = { L:{x:0,y:0}, R:{x:0,y:0} }; let squash = 0;
-  if (!reducedMotion) {
+  if (!reducedMotion && BUST_JIGGLE_ENABLED) {
     bustSpring.acc += frameDt;
     const STEP = 1 / 120, k = 36, c = 3.6; // fixed timestep, amplitude params unchanged
     let steps = 0;
