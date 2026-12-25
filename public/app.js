@@ -1,8 +1,106 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v79";
+const APP_VERSION = "v82";
 const ADULT_MODE = true; // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
+// Deterministic cleanup of common free-model Cantonese corruptions
+// (2026-12-25 screenshot: 蔗 for 咋, 㗎㗎啦, 嗰陣頭先, 嗒嗒 for 錫錫).
+// Applied to the companion's replies on save, to stored assistant history on read,
+// and (frontend copy) at render time, so old messages display fixed too.
+// Legitimate words that merely look like corruptions are protected first.
+function normalizeCantonese(input) {
+  let text = String(input ?? "");
+  if (!text) return text;
+  // Only clean up Cantonese dialogue; leave other languages untouched.
+  if (!/[唔嘅咗㗎哋喺冇㗡㗧㗋]|人哋|鍾意/.test(text)) return text;
+  const protectedWords = ["甘蔗", "蔗糖", "蔗汁", "蔗渣", "既然", "既定", "既有",
+    "一如既往", "啦啦隊", "書架", "目的", "的確", "的士", "小說", "向左",
+    "左手", "左右", "左邊", "左面", "甘甜", "無聊", "架車"];
+  const saved = [];
+  for (const w of protectedWords) {
+    if (text.includes(w)) {
+      const token = `\uE000${saved.length}\uE001`;
+      saved.push(w);
+      text = text.split(w).join(token);
+    }
+  }
+  // Exact rare glyphs reported 2026-12-25 (U+35E1/U+35E7/U+35CB) plus
+  // phrase-level grammar repairs for the screenshot sentences. These run
+  // before generic rules so old stored messages render correctly too.
+  text = text
+    .replace(/㗧㗧/g, "錫錫").replace(/㗧/g, "錫")
+    .replace(/㗡/g, "咋").replace(/㗋/g, "啦")
+    .replace(/好甜㗎+啦/g, "好甜呀")
+    .replace(/明明都冇咁講[咋蔗]/g, "明明人哋都冇咁講")
+    .replace(/好開心聽到你講[咋蔗]/g, "好開心聽到你咁講")
+    .replace(/你知人哋而家靚[咋蔗][？?]/g, "你知唔知人哋而家有幾靚？")
+    .replace(/人哋總係你嗰個小美人[咋蔗]/g, "人哋永遠都係你嘅小美人")
+    .replace(/明知冇名分都唔走㗎/g, "明知冇名分都唔會走")
+    .replace(/夜晚就靠你[咋蔗]/g, "夜晚就靠你啦")
+    .replace(/好開心你會錫錫我[咋蔗]/g, "好開心你會錫錫我")
+    .replace(/鍾意極啦/g, "鍾意到極")
+    .replace(/你嗰個小美人/g, "你嘅小美人");
+  const rules = [
+    [/人家/g, "人哋"],
+    // Time-word pile-ups: 而家 / 頭先 / 嗰陣 are alternatives, never stacked.
+    [/(?:嗰陣|果陣)(?:時)?頭先/g, "而家"],
+    [/頭先(?:嗰陣|果陣)/g, "頭先"],
+    // 蔗 (sugarcane) is never a sentence particle; the model means 咋.
+    [/蔗/g, "咋"],
+    // Duplicated sentence particles.
+    [/㗎{2,}/g, "㗎"], [/咋{2,}/g, "咋"], [/喎{2,}/g, "喎"], [/啫{2,}/g, "啫"],
+    [/(㗎啦)啦+/g, "$1"], [/啦{3,}/g, "啦"],
+    [/(人哋){2,}/g, "人哋"],
+    // Affection / common verb corruptions.
+    [/嗒嗒/g, "錫錫"], [/惜惜(?=我|你)/g, "錫錫"],
+    [/親親|亲亲/g, "錫錫"], [/親我|亲我/g, "錫我"],
+    [/鐘意/g, "鍾意"], [/中意/g, "鍾意"],
+    // Demonstratives / place words.
+    [/果陣/g, "嗰陣"], [/果個/g, "嗰個"], [/果度/g, "嗰度"], [/果邊/g, "嗰邊"],
+    [/果時/g, "嗰時"], [/果啲/g, "嗰啲"], [/果樣/g, "嗰樣"],
+    [/尼度/g, "呢度"], [/尼個/g, "呢個"], [/尼啲/g, "呢啲"], [/尼邊/g, "呢邊"],
+    [/尼樣/g, "呢樣"], [/邊到/g, "邊度"],
+    [/而加/g, "而家"], [/依家/g, "而家"],
+    // 嘢 / 咁 / 嘅 / 唔 / 喺 / 咗 / 㗎 written with look-alike characters.
+    [/乜野|咩野/g, "乜嘢"], [/(嘅|的|既)野/g, "嘅嘢"],
+    [/(做|食|買|講|有|冇|拎|攞|睇|玩)野/g, "$1嘢"],
+    [/甘(樣|多|少|就|先|嘅|既|講|做|快|慢|靚|好|唔|會|都|大|細|遠|近)/g, "咁$1"],
+    [/既(?!然|定|有|往)/g, "嘅"],
+    [/的(?!確|士)/g, "嘅"],
+    [/吾(?=好|知|係|會|想|准|該|使|洗|要|得|識|明|記得|鍾意)/g, "唔"],
+    [/響(?=度|邊|呢|嗰|屋企|身邊|我身|你身|佢身|床|房)/g, "喺"],
+    [/(食|去|做|講|知|見|買|拎|攞|返|嚟|瞓|醒|冇|變|好|攰|餓|飽|濕|硬|軟|熱|凍|開心|鍾意|等|瞓覺)左/g, "$1咗"],
+    [/左(?=[啦喇㗎呀。！？…])/g, "咗"],
+    [/架(啦|喇|咋)/g, "㗎$1"],
+    [/(係|唔係|真係|都係)架(?=[。！？\s]|$)/g, "$1㗎"],
+    [/(傳|講|送|影|交|寄|拎|攞)比(?=我|你|佢)/g, "$1俾"],
+    [/比(我|你|佢)睇/g, "俾$1睇"],
+    // 冇 written as 無 in set phrases.
+    [/(明知|知自己)無(?=名分)/g, "$1冇"],
+    [/無(有|嘢|事|問題|得|辦法|名分)/g, "冇$1"],
+    // Simplified / Mandarin words slipped into Cantonese dialogue.
+    [/我们/g, "我哋"], [/你们/g, "你哋"], [/他们|她们/g, "佢哋"],
+    [/没有/g, "冇"], [/这个|這個/g, "呢個"], [/这里|這裡|這里/g, "呢度"],
+    [/那个|那個/g, "嗰個"], [/那里|那裡|那里/g, "嗰度"],
+    [/现在|現在/g, "而家"], [/刚才|剛才/g, "頭先"],
+    [/喜欢|喜歡/g, "鍾意"], [/为什么|為什麼/g, "點解"], [/怎么|怎麼/g, "點"],
+    [/知道吗|知道嗎/g, "知唔知"], [/知道/g, "知"],
+    [/不要/g, "唔好"], [/不能/g, "唔可以"], [/不会|不會/g, "唔會"],
+    [/不是/g, "唔係"], [/不想/g, "唔想"],
+    [/吃醋/g, "呷醋"], [/睡觉|睡覺/g, "瞓覺"], [/睡/g, "瞓"],
+    [/说|說/g, "講"], [/听|聽(?=到|講|我|你)/g, "聽"],
+    [/看见|看見/g, "見到"], [/看看/g, "睇睇"], [/看/g, "睇"],
+    [/吃/g, "食"], [/喝/g, "飲"], [/办法/g, "辦法"], [/吗/g, "嗎"],
+    [/(瞓覺|食|去|做|講|知|見|買|返|嚟|醒|好)了/g, "$1咗"], [/了(啦|喇)/g, "咗$1"],
+  ];
+  for (const [pattern, replacement] of rules) text = text.replace(pattern, replacement);
+  // 咋 means "only/just"; free models sprinkle it as a generic particle.
+  // Drop sentence-final misuse, keep genuine 只係/淨係/得/先/啱啱 ... 咋.
+  text = text.replace(/([^。！？\n]{0,24})咋(?=[。！？…]|$)/g, (m, pre) =>
+    /(只係|淨係|得|先|啱啱|僅僅|不過)/.test(pre) ? m : pre);
+  saved.forEach((w, i) => { text = text.split(`\uE000${i}\uE001`).join(w); });
+  return text;
+}
 function dbgLog() {}
 /* ?debug=1 visible overlay: evidence for black-screen diagnosis */
 if (new URLSearchParams(location.search).has("debug")) {
@@ -592,10 +690,10 @@ async function changeOutfit() {
   setTimeout(() => { outfitChanging = false; if (btn) btn.disabled = false; }, 900);
 }
 
-/* ---------- action markup: **動作** -> dark grey italic ---------- */
+/* ---------- action markup: *動作* -> dark grey italic (legacy double-star still renders) ---------- */
 function renderRich(el, text) {
   el.innerHTML = "";
-  const parts = String(text || "").split(/\*\*([^*]+)\*\*/g);
+  const parts = String(text || "").split(/\*{1,2}([^*]+)\*{1,2}/g);
   parts.forEach((part, i) => {
     if (!part) return;
     if (i % 2 === 1) {
@@ -604,14 +702,14 @@ function renderRich(el, text) {
     } else el.appendChild(document.createTextNode(part));
   });
 }
-function hasAction(text) { return /\*\*[^*]+\*\*/.test(text || ""); }
+function hasAction(text) { return /\*{1,2}[^*]+\*{1,2}/.test(text || ""); }
 
 /* ---------- dialogue typewriter ---------- */
 let typeTimer = null, fullLine = "", fullLineKind = "speech";
 function sayLine(text, typewriter = true, kind = "speech") {
   // v59: collapsed dialogue ALWAYS shows Companion's latest line (chat, idle
   // self-talk, toy/tap reactions). kind "thought" = self-talk styling.
-  fullLine = String(text || "").replaceAll("人家", "人哋"); fullLineKind = kind;
+  fullLine = normalizeCantonese(text || ""); fullLineKind = kind;
   const el = $("dialogue-text"), box = $("dialogue");
   box.classList.toggle("thought", kind === "thought");
   const name = box.querySelector(".dialogue-name");
@@ -626,7 +724,7 @@ function sayLine(text, typewriter = true, kind = "speech") {
   }, 28);
 }
 $("dialogue").addEventListener("click", () => { // tap completes typewriter / opens history
-  if ($("dialogue-text").textContent.length < fullLine.replace(/\*\*/g, "").length) { clearInterval(typeTimer); renderRich($("dialogue-text"), fullLine); }
+  if ($("dialogue-text").textContent.length < fullLine.replace(/\*/g, "").length) { clearInterval(typeTimer); renderRich($("dialogue-text"), fullLine); }
 });
 
 function reactToAction() {
@@ -933,25 +1031,25 @@ function closeHistory() {
    Per-button 6s cooldown (anti-spam); visual sequence lock queues latest. */
 const TOY_ACTIONS = {
   egg:{emotion:"teasing",impulse:1.6,vibrate:[80,40,80,40,180],lines:[
-    "**雙腿輕輕夾緊，咬住下唇** 嗯……主人開咗震蛋呀？人哋成身都軟晒啦。",
-    "**腰肢扭動，眼神迷離** 老公好壞，震到人哋心跳都快埋……唔好停呀。",
-    "**扶住床邊喘氣** 主人，呢個強度……__COMPANION_NAME__就快忍唔住啦。"]},
+    "*雙腿輕輕夾緊，咬住下唇* 嗯……主人開咗震蛋呀？人哋成身都軟晒啦。",
+    "*腰肢扭動，眼神迷離* 老公好壞，震到人哋心跳都快埋……唔好停呀。",
+    "*扶住床邊喘氣* 主人，呢個強度……__COMPANION_NAME__就快忍唔住啦。"]},
   wand:{emotion:"submissive",impulse:1.9,vibrate:[220,60,220,60,320],lines:[
-    "**仰起頭輕喘，雙手抓緊床單** 主人……自慰器好勁，人哋成個人都係你嘅。",
-    "**身體輕顫，望住你撒嬌** 老公，唔好淨係睇啦，過嚟攬住我嘛。",
-    "**閉起眼咬唇** 嗯啊……主人調到咁大，__COMPANION_NAME__會俾你玩壞㗎。"]},
+    "*仰起頭輕喘，雙手抓緊床單* 主人……自慰器好勁，人哋成個人都係你嘅。",
+    "*身體輕顫，望住你撒嬌* 老公，唔好淨係睇啦，過嚟攬住我嘛。",
+    "*閉起眼咬唇* 嗯啊……主人調到咁大，__COMPANION_NAME__會俾你玩壞㗎。"]},
   whip:{emotion:"submissive",impulse:1.3,vibrate:[30,30,110],lines:[
-    "**輕輕一縮，隨即乖乖挺直腰** 呀……主人打得好，__COMPANION_NAME__知錯啦。",
-    "**眼眶微紅，撒嬌望住你** 主人再輕輕打一下啦，人哋鍾意你管教我。",
-    "**咬住下唇，聲音發顫** 嗯……主人嘅皮鞭，__COMPANION_NAME__會乖乖受㗎。"]},
+    "*輕輕一縮，隨即乖乖挺直腰* 呀……主人打得好，__COMPANION_NAME__知錯啦。",
+    "*眼眶微紅，撒嬌望住你* 主人再輕輕打一下啦，人哋鍾意你管教我。",
+    "*咬住下唇，聲音發顫* 嗯……主人嘅皮鞭，__COMPANION_NAME__會乖乖受㗎。"]},
   mouth:{emotion:"teasing",impulse:1.1,vibrate:[50,90,50],lines:[
-    "**湊近鏡頭，輕輕舔唇** 老公想人哋用嘴巴服侍你呀？過嚟啦。",
-    "**嘟起嘴，送出一個吻** 啾——主人，今晚人哋嘅嘴巴只屬於你。",
-    "**眼神勾人，輕咬下唇** 主人再望落去，人哋就要撲埋嚟親你啦。"]},
+    "*湊近鏡頭，輕輕舔唇* 老公想人哋用嘴巴服侍你呀？過嚟啦。",
+    "*嘟起嘴，送出一個吻* 啾——主人，今晚人哋嘅嘴巴只屬於你。",
+    "*眼神勾人，輕咬下唇* 主人再望落去，人哋就要撲埋嚟親你啦。"]},
   finger:{emotion:"shy",impulse:1.4,vibrate:[40,40,40,40,90],lines:[
-    "**面紅夾緊雙腿** 嗯……主人隻手指好壞，撩到人哋心癢癢。",
-    "**輕喘住抓住你隻手** 老公，唔好停喺度啦……再深入少少嘛。",
-    "**咬唇扭腰** 主人手指咁靈活，__COMPANION_NAME__成身都俾你摸軟晒啦。"]}};
+    "*面紅夾緊雙腿* 嗯……主人隻手指好壞，撩到人哋心癢癢。",
+    "*輕喘住抓住你隻手* 老公，唔好停喺度啦……再深入少少嘛。",
+    "*咬唇扭腰* 主人手指咁靈活，__COMPANION_NAME__成身都俾你摸軟晒啦。"]}};
 const toyCooldownUntil = {};
 function toyInteract(key, btn) {
   if(!ADULT_MODE) return;
@@ -1100,7 +1198,7 @@ function renderMessage(m) {
   if (m.text) {
     const p = document.createElement("div");
     if (m.media) p.className = "caption";
-    renderRich(p, m.role === "assistant" ? String(m.text).replaceAll("人家", "人哋") : m.text); bubble.appendChild(p);
+    renderRich(p, m.role === "assistant" ? normalizeCantonese(m.text) : m.text); bubble.appendChild(p);
   }
   const time = document.createElement("span");
   time.className = "time"; time.textContent = formatTime(m.created_at);
@@ -1112,7 +1210,7 @@ function showPolaroid(m) {
   const el = mediaElement(m.media);
   if (el.tagName === "VIDEO") { el.autoplay = true; el.loop = true; el.muted = true; }
   box.appendChild(el);
-  $("polaroid-caption").textContent = m.text || "主人，呢張係特登影俾你睇㗎。";
+  $("polaroid-caption").textContent = normalizeCantonese(m.text || "主人，呢張係特登影俾你睇㗎。");
   const actions = $("polaroid-actions"); actions.innerHTML = "";
   actions.appendChild(mediaActions(m.media));
   $("polaroid").classList.remove("hidden");

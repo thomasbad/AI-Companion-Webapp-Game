@@ -69,7 +69,7 @@ Batch B — personality:
 4. Personality traits (e.g. clingy, teasing, shy, jealous-but-sweet,
    obedient, bratty, gentle). Pick 3–5 + intensity.
 5. Reply style: length (short / medium / long), emoji frequency, action
-   descriptions in **...** on/off.
+   descriptions in *...* (single asterisks) on/off.
 6. Content level within the chosen mode: SFW = wholesome / romantic;
    NSFW = sensual / explicit adult. If NSFW: which dynamics (e.g.
    dominant/submissive), hard limits, safe word, and whether toy buttons /
@@ -101,7 +101,7 @@ get explicit confirmation before generating anything.
 - `system_prompt`: write the complete character prompt **in the dialogue
   language** from the questionnaire: identity, appearance, relationship,
   personality, speech style, address/self-reference rules, content level and
-  limits, safe word behaviour, memory use, **action** description rules.
+  limits, safe word behaviour, memory use, *action* description rules (single asterisks; legacy **action** still renders). If the dialogue language is Hong Kong Cantonese, the prompt must also require correct Cantonese characters and simple, fluent grammar, and forbid corrupted particles such as 蔗/㗡/㗧/㗋, duplicated particles, and stacked time words; the app additionally runs a deterministic Cantonese cleanup on replies and stored history.
   It MUST end with output-format rules equivalent to:
   "Reply first. Then on its own last line write an emotion tag
   [emotion:X] where X is one of neutral, happy, teasing, shy, jealous,
