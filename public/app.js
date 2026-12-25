@@ -1,8 +1,9 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v82";
+const APP_VERSION = "v86";
 const ADULT_MODE = true; // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
+function dbgLog() {}
 // Deterministic cleanup of common free-model Cantonese corruptions
 // (2026-12-25 screenshot: 蔗 for 咋, 㗎㗎啦, 嗰陣頭先, 嗒嗒 for 錫錫).
 // Applied to the companion's replies on save, to stored assistant history on read,
@@ -101,7 +102,6 @@ function normalizeCantonese(input) {
   saved.forEach((w, i) => { text = text.split(`\uE000${i}\uE001`).join(w); });
   return text;
 }
-function dbgLog() {}
 /* ?debug=1 visible overlay: evidence for black-screen diagnosis */
 if (new URLSearchParams(location.search).has("debug")) {
   const box = document.createElement("pre");
@@ -661,7 +661,7 @@ function inferEmotion(text) {
 }
 function setLastUserLine(text) {
   const el = $("last-user-line"); if (!el) return;
-  const clean = String(text || "").replace(/\*\*/g, "").trim();
+  const clean = String(text || "").replace(/\*/g, "").trim();
   el.textContent = clean ? `你：${clean}` : "";
   el.classList.toggle("hidden", !clean);
 }
@@ -705,10 +705,14 @@ function renderRich(el, text) {
 function hasAction(text) { return /\*{1,2}[^*]+\*{1,2}/.test(text || ""); }
 
 /* ---------- dialogue typewriter ---------- */
-let typeTimer = null, fullLine = "", fullLineKind = "speech";
+let typeTimer = null, fullLine = "", fullLineKind = "speech", lastReplyAt = 0;
 function sayLine(text, typewriter = true, kind = "speech") {
-  // v59: collapsed dialogue ALWAYS shows Companion's latest line (chat, idle
+  // v59: collapsed dialogue ALWAYS shows the companion's latest line (chat, idle
   // self-talk, toy/tap reactions). kind "thought" = self-talk styling.
+  // v83: inner voice must not replace the dialogue within 5s after a chat
+  // reply, nor at any time during sex mode.
+  if (kind === "thought" && (Date.now() - lastReplyAt < 5000 ||
+      (typeof sexMode !== "undefined" && sexMode))) return;
   fullLine = normalizeCantonese(text || ""); fullLineKind = kind;
   const el = $("dialogue-text"), box = $("dialogue");
   box.classList.toggle("thought", kind === "thought");
@@ -1022,7 +1026,7 @@ function openHistory() {
 function closeHistory() {
   $("app").classList.remove("history-open");
   $("history-sheet").classList.remove("open");
-  if (fullLine) sayLine(fullLine, false, fullLineKind); // latest Companion line back in collapsed box
+  if (fullLine) sayLine(fullLine, false, fullLineKind); // latest companion line back in collapsed box
   $("history-sheet").setAttribute("aria-hidden", "true");
   $("history-backdrop").classList.add("hidden");
 }
@@ -1315,7 +1319,7 @@ function setSexMode(slug,once){
   v.onended=null;
 }
 /* Pure resolver: returns {slug} | {stop:true} | {stay:true} | null.
-   User text is resolved first; Companion's reply is only a fallback, so a generic
+   User text is resolved first; the companion's reply is only a fallback, so a generic
    reply can never override the act/position the user just specified. */
 function sexFeature(t,re){
   const g=new RegExp(re.source,"g"); let m;
@@ -1330,7 +1334,7 @@ function sexFeature(t,re){
 }
 function resolveSexMode(text,current){
   if(!text) return null;
-  const t=String(text).toLowerCase().replace(/\*\*/g,"").replace(/[\s，。！？、；：,.!?;:'"「」『』（）()]/g,"");
+  const t=String(text).toLowerCase().replace(/\*/g,"").replace(/[\s，。！？、；：,.!?;:'"「」『』（）()]/g,"");
   if(!t) return null;
   const cur=current||null;
   const curPos=cur&&cur.startsWith("doggy")?"doggy":(cur&&cur.startsWith("missionary")?"missionary":null);
@@ -1424,7 +1428,7 @@ async function sendMessage(text, clientId) {
     const emo = (data.reply.emotion && data.reply.emotion !== "neutral")
       ? data.reply.emotion : inferEmotion(`${text} ${data.reply.text || ""}`);
     setEmotion(emo);
-    sayLine(data.reply.text || ""); detectSexMode(text,data.reply.text||""); if (hasAction(data.reply.text)) reactToAction();
+    lastReplyAt = Date.now(); sayLine(data.reply.text || ""); detectSexMode(text,data.reply.text||""); if (hasAction(data.reply.text)) reactToAction();
     sceneEl.classList.remove("bounce"); void sceneEl.offsetWidth; sceneEl.classList.add("bounce");
     if (data.mediaMessage) { renderMessage(data.mediaMessage); showPolaroid(data.mediaMessage); }
     scrollToBottom();
@@ -1483,16 +1487,50 @@ function submitComposer() {
 }
 
 /* ---------- login / composer ---------- */
+let loginBusy = false, loginLockTimer = null;
 async function doLogin() {
   const pin = $("pin").value.trim();
-  if (!pin) return;
+  if (!pin || loginBusy) return;
+  loginBusy = true;
+  $("login-btn").disabled = true;
   try {
     const res = await fetch("/api/login", { method: "POST",
       headers: { "content-type": "application/json" }, body: JSON.stringify({ pin }) });
+    if (res.status === 429) {
+      const data = await res.json().catch(() => ({}));
+      let secs = Math.max(1, Number(data.retryAfter) || 60);
+      $("pin").value = "";
+      const showLock = () => {
+        $("login-error").textContent = secs >= 120
+          ? `試太多次啦，約 ${Math.ceil(secs / 60)} 分鐘後再試。`
+          : `試太多次啦，${secs} 秒後再試。`;
+        $("login-error").classList.remove("hidden");
+      };
+      showLock();
+      clearInterval(loginLockTimer);
+      loginLockTimer = setInterval(() => {
+        secs -= 1;
+        if (secs <= 0) {
+          clearInterval(loginLockTimer);
+          $("login-error").classList.add("hidden");
+          $("login-btn").disabled = false;
+        } else showLock();
+      }, 1000);
+      return;
+    }
     if (!res.ok) throw new Error("bad pin");
     $("login-error").classList.add("hidden"); $("pin").value = "";
     showApp(); await loadHistory();
-  } catch { $("login-error").classList.remove("hidden"); }
+  } catch {
+    $("pin").value = "";
+    $("login-error").textContent = "PIN 唔啱，再試下啦。";
+    $("login-error").classList.remove("hidden");
+  } finally {
+    loginBusy = false;
+    if (!loginLockTimer || $("login-error").classList.contains("hidden")) {
+      $("login-btn").disabled = false;
+    }
+  }
 }
 $("login-btn").addEventListener("click", doLogin);
 $("pin").addEventListener("keydown", (e) => { if (e.key === "Enter") doLogin(); });
@@ -1543,12 +1581,13 @@ $("drawer-backdrop").addEventListener("click", closeDrawer);
 async function loadStatus() {
   try {
     const s = await api("/api/status");
-    $("status-box").innerHTML = [
+    const box = $("status-box"); box.textContent = "";
+    [
       `自拍池：${s.poolSelfies} 張`, `自拍片池：${s.poolVideos} 段`,
       `今日自拍：${s.todaySelfieDelivered ? "已傳送" : (s.todaySelfieStatus === "missed" ? "池空，今日冇得傳" : "今晚傳")}`,
       `付費模型今日／本月：${s.paidCallsToday} ／ ${s.paidCallsMonth} 次`,
       `免費模型：${s.freeModel}`, `後備模型：${s.fallbackModel}`,
-    ].join("<br>");
+    ].forEach((line, i) => { if (i) box.appendChild(document.createElement("br")); box.appendChild(document.createTextNode(line)); });
   } catch { $("status-box").textContent = "載入唔到狀態。"; }
 }
 async function loadFacts() {
@@ -1597,17 +1636,17 @@ $("wipe-btn").addEventListener("click", async () => {
   } catch { toast("刪除失敗。", false); }
 });
 $("logout-btn").addEventListener("click", async () => {
-  await fetch("/api/logout", { method: "POST" }).catch(() => {});
+  await fetch("/api/logout", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).catch(() => {});
   closeDrawer(); showLogin();
 });
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=77", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=85", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
-  let __swReloaded = sessionStorage.getItem("companion-sw-v78");
+  let __swReloaded = sessionStorage.getItem("companion-sw-v86");
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (!__swReloaded) { sessionStorage.setItem("companion-sw-v78", "1"); location.reload(); }
+    if (!__swReloaded) { sessionStorage.setItem("companion-sw-v86", "1"); location.reload(); }
   });
 }
 try{$("scene").classList.remove("live2d");}catch(e){}

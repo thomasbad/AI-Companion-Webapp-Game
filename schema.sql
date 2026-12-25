@@ -86,3 +86,108 @@ CREATE TABLE IF NOT EXISTS debug_logs (
   detail TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_debug_logs_id ON debug_logs(id DESC);
+
+-- PIN brute-force guard: per-IP (HMAC-hashed bucket) + global failure
+-- counters with escalating lockouts; worker prunes stale buckets.
+CREATE TABLE IF NOT EXISTS login_guard (
+  bucket TEXT PRIMARY KEY,
+  fail_count INTEGER NOT NULL DEFAULT 0,
+  window_start INTEGER NOT NULL DEFAULT 0,
+  locked_until INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_login_guard_updated ON login_guard(updated_at);
+-- D1 database hardening (v86): defense-in-depth size/count guards.
+-- The Worker already validates these limits; triggers make the database
+-- itself reject oversized or quota-busting writes if any code path (or a
+-- leaked upload token) tries to bloat D1. Existing rows are untouched.
+CREATE TRIGGER IF NOT EXISTS trg_messages_guard_insert BEFORE INSERT ON messages
+WHEN LENGTH(NEW.text) > 8000 OR LENGTH(COALESCE(NEW.emotion,'')) > 32
+  OR LENGTH(COALESCE(NEW.client_id,'')) > 128
+BEGIN SELECT RAISE(ABORT, 'message too large'); END;
+CREATE TRIGGER IF NOT EXISTS trg_messages_guard_update BEFORE UPDATE ON messages
+WHEN LENGTH(NEW.text) > 8000 OR LENGTH(COALESCE(NEW.emotion,'')) > 32
+  OR LENGTH(COALESCE(NEW.client_id,'')) > 128
+BEGIN SELECT RAISE(ABORT, 'message too large'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_facts_guard_insert BEFORE INSERT ON facts
+WHEN LENGTH(NEW.text) > 500 OR NEW.source NOT IN ('manual','auto')
+  OR (SELECT COUNT(*) FROM facts) >= 500
+BEGIN SELECT RAISE(ABORT, 'fact rejected'); END;
+CREATE TRIGGER IF NOT EXISTS trg_facts_guard_update BEFORE UPDATE ON facts
+WHEN LENGTH(NEW.text) > 500 OR NEW.source NOT IN ('manual','auto')
+BEGIN SELECT RAISE(ABORT, 'fact rejected'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_summaries_guard_insert BEFORE INSERT ON summaries
+WHEN LENGTH(NEW.text) > 4000
+BEGIN SELECT RAISE(ABORT, 'summary too large'); END;
+CREATE TRIGGER IF NOT EXISTS trg_summaries_guard_update BEFORE UPDATE ON summaries
+WHEN LENGTH(NEW.text) > 4000
+BEGIN SELECT RAISE(ABORT, 'summary too large'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_media_guard_insert BEFORE INSERT ON media_pool
+WHEN LENGTH(COALESCE(NEW.data,'')) > 950000
+  OR LENGTH(COALESCE(NEW.variety,'')) > 500
+  OR LENGTH(NEW.r2_key) > 128
+  OR (NEW.content_hash IS NOT NULL AND LENGTH(NEW.content_hash) != 64)
+  OR (SELECT COUNT(*) FROM media_pool) >= 300
+BEGIN SELECT RAISE(ABORT, 'media rejected'); END;
+CREATE TRIGGER IF NOT EXISTS trg_media_guard_update BEFORE UPDATE ON media_pool
+WHEN LENGTH(COALESCE(NEW.data,'')) > 950000
+  OR LENGTH(COALESCE(NEW.variety,'')) > 500
+  OR LENGTH(NEW.r2_key) > 128
+  OR (NEW.content_hash IS NOT NULL AND LENGTH(NEW.content_hash) != 64)
+BEGIN SELECT RAISE(ABORT, 'media rejected'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_deliveries_guard_insert BEFORE INSERT ON deliveries
+WHEN NEW.seen NOT IN (0,1)
+BEGIN SELECT RAISE(ABORT, 'delivery rejected'); END;
+CREATE TRIGGER IF NOT EXISTS trg_deliveries_guard_update BEFORE UPDATE ON deliveries
+WHEN NEW.seen NOT IN (0,1)
+BEGIN SELECT RAISE(ABORT, 'delivery rejected'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_usage_guard_insert BEFORE INSERT ON usage
+WHEN LENGTH(NEW.model) > 128 OR NEW.paid NOT IN (0,1)
+  OR LENGTH(NEW.date_hkt) != 10 OR LENGTH(NEW.month_hkt) != 7
+  OR COALESCE(NEW.prompt_tokens,0) < 0 OR COALESCE(NEW.prompt_tokens,0) > 10000000
+  OR COALESCE(NEW.completion_tokens,0) < 0 OR COALESCE(NEW.completion_tokens,0) > 10000000
+BEGIN SELECT RAISE(ABORT, 'usage rejected'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_settings_guard_insert BEFORE INSERT ON settings
+WHEN LENGTH(NEW.key) > 64 OR LENGTH(NEW.value) > 1000
+BEGIN SELECT RAISE(ABORT, 'setting too large'); END;
+CREATE TRIGGER IF NOT EXISTS trg_settings_guard_update BEFORE UPDATE ON settings
+WHEN LENGTH(NEW.key) > 64 OR LENGTH(NEW.value) > 1000
+BEGIN SELECT RAISE(ABORT, 'setting too large'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_assets_guard_insert BEFORE INSERT ON assets
+WHEN LENGTH(NEW.path) > 128 OR LENGTH(NEW.data) > 1000000
+  OR NEW.path NOT LIKE '/%' OR instr(NEW.path,'..') > 0
+  OR NEW.content_type NOT IN (
+    'image/webp','image/png','image/jpeg','video/mp4',
+    'text/html; charset=utf-8','text/javascript; charset=utf-8',
+    'text/css; charset=utf-8','application/manifest+json; charset=utf-8',
+    'text/javascript')
+  OR (NEW.path NOT IN (SELECT path FROM assets)
+      AND (SELECT COUNT(*) FROM assets) >= 1500)
+BEGIN SELECT RAISE(ABORT, 'asset rejected'); END;
+CREATE TRIGGER IF NOT EXISTS trg_assets_guard_update BEFORE UPDATE ON assets
+WHEN LENGTH(NEW.path) > 128 OR LENGTH(NEW.data) > 1000000
+  OR NEW.path NOT LIKE '/%' OR instr(NEW.path,'..') > 0
+  OR NEW.content_type NOT IN (
+    'image/webp','image/png','image/jpeg','video/mp4',
+    'text/html; charset=utf-8','text/javascript; charset=utf-8',
+    'text/css; charset=utf-8','application/manifest+json; charset=utf-8',
+    'text/javascript')
+BEGIN SELECT RAISE(ABORT, 'asset rejected'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_debug_guard_insert BEFORE INSERT ON debug_logs
+WHEN LENGTH(NEW.level) > 10 OR LENGTH(NEW.event) > 80 OR LENGTH(NEW.detail) > 500
+BEGIN SELECT RAISE(ABORT, 'log too large'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_login_guard_insert BEFORE INSERT ON login_guard
+WHEN LENGTH(NEW.bucket) > 128 OR NEW.fail_count < 0 OR NEW.fail_count > 10000
+BEGIN SELECT RAISE(ABORT, 'login guard rejected'); END;
+CREATE TRIGGER IF NOT EXISTS trg_login_guard_update BEFORE UPDATE ON login_guard
+WHEN LENGTH(NEW.bucket) > 128 OR NEW.fail_count < 0 OR NEW.fail_count > 10000
+BEGIN SELECT RAISE(ABORT, 'login guard rejected'); END;

@@ -5,3 +5,11 @@ src/character.js
 src/static.js
 __pycache__/
 .dev.vars
+backup*.sql
+*.dump
+companion-export.json
+.wrangler/
+node_modules/
+*.log
+.DS_Store
+.env

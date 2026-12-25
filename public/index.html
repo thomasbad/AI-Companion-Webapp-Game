@@ -11,8 +11,7 @@
 <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png">
 <style>#scene{position:absolute!important;inset:0!important;height:100dvh!important}#app{position:fixed!important;inset:0!important;height:100dvh!important}#scene .scene-bg{display:block!important;opacity:1!important;visibility:visible!important;z-index:0!important}#scene .char-wrap{display:block!important;opacity:1!important;visibility:visible!important;z-index:2!important}#scene #char-gl{opacity:1!important;visibility:visible!important}#scene .char-wrap{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;transform:none!important;filter:none!important}#scene .char-img{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;filter:none!important}#scene .scene-glow,#scene .wing-glow,#scene .scene-vignette,#scene .hug-glow{display:none!important;opacity:0!important;background:none!important;box-shadow:none!important}#scene .particles,#scene .fx-layer{background:transparent!important;z-index:6!important;pointer-events:none!important}#scene .char-wrap{z-index:5!important}</style>
-<script>try{Object.keys(localStorage).filter(function(k){return /companion.*(mode|live2d|distance)/i.test(k)}).forEach(function(k){localStorage.removeItem(k)})}catch(e){}</script>
-<link rel="stylesheet" href="/styles.css?v=82">
+<link rel="stylesheet" href="/styles.css?v=86">
 </head>
 <body>
 
@@ -24,7 +23,7 @@
     <h1>__COMPANION_NAME__</h1>
     <p class="muted">主人，入 PIN 先入得嚟㗎。</p>
     <input id="pin" type="password" inputmode="numeric" autocomplete="current-password"
-           placeholder="PIN" aria-label="PIN">
+           placeholder="PIN" aria-label="PIN" maxlength="64" enterkeyhint="go">
     <button id="login-btn" class="primary">入去陪我</button>
     <p id="login-error" class="error hidden">PIN 唔啱，再試下啦。</p>
   </div>
@@ -33,7 +32,7 @@
 <div id="app" class="hidden">
   <!-- Immersive scene: Companion IS the screen -->
   <div id="scene" class="scene emotion-neutral">
-    <img id="scene-bg" class="scene-bg" src="/assets/bedroom-bg.webp?v=82" alt="" aria-hidden="true">
+    <img id="scene-bg" class="scene-bg" src="/assets/bedroom-bg.webp?v=86" alt="" aria-hidden="true">
     <div id="char-wrap" class="char-wrap">
       <div id="gl-wrap" class="gl-wrap">
         <canvas id="char-gl" aria-label="__COMPANION_NAME__"></canvas>
@@ -71,7 +70,7 @@
     <button class="toy-btn" data-toy="finger" aria-label="手指"><span class="toy-icon">☝</span><span class="toy-label">手指</span></button>
   </nav>
 
-  <!-- Visual-novel dialogue box: latest Companion line -->
+  <!-- Visual-novel dialogue box: latest companion line -->
   <section id="dialogue" class="dialogue" aria-live="polite">
     <span class="dialogue-name">__COMPANION_NAME__</span>
     <p id="last-user-line" class="last-user-line hidden"></p>
@@ -150,6 +149,6 @@
     <div class="recall-head"><span>回想模式</span><button id="recall-close" class="icon-btn" aria-label="關閉回想">✕</button></div>
     <div id="recall-grid" class="recall-grid"></div>
   </div>
-<script src="/app.js?v=82"></script>
+<script src="/app.js?v=86"></script>
 </body>
 </html>
