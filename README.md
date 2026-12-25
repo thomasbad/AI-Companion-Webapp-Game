@@ -5,9 +5,7 @@
 ## English
 
 A phone-first, private AI-companion web app (PWA) that you install on
-**your own** Cloudflare + OpenRouter accounts. Nothing here belongs to the
-person who shared it: no accounts, no PIN, no chat history, no character
-images. Your companion — name, personality, appearance, language — is
+**your own** Cloudflare + OpenRouter accounts. Your companion — name, personality, appearance, language — is
 created fresh from your answers, guided by your own AI agent.
 
 ### Features
@@ -58,44 +56,43 @@ D1 database and apply `schema.sql`, add your character assets under
 
 ## 中文
 
-一個手機優先、私人嘅 AI 伴侶網頁 app（PWA），安裝喺**你自己**嘅
-Cloudflare + OpenRouter 帳號。呢度冇任何嘢屬於分享者：冇帳號、冇 PIN、
-冇聊天紀錄、冇角色圖片。你嘅伴侶——名、性格、樣貌、語言——全部由你嘅
-答案重新建立，由你自己嘅 AI Agent 手把手引導。
+一個以手機為優先的私人 AI 伴侶網頁應用程式（PWA），安裝在**你自己的**
+Cloudflare 與 OpenRouter 帳戶。你的伴侶——名稱、性格、外貌、語言——
+全部依照你的答案重新建立，並由你自己的 AI Agent 全程逐步引導完成。
 
 ### 功能
 
-- 全屏場景動畫角色：呼吸、乳搖（WebGL 權重遮罩，冇殘影、背景唔郁）、
-  自然眨眼，表情同姿勢會跟對話內容反應。
-- 用你嘅語言傾偈，長期記憶（事實 + 滾動摘要）、情緒標籤、
-  `**動作**` 描寫、撳／攬互動、自言自語，`/clear` 清除對話。
-- 每日隨機換衫（有換衣掣），可選每日自拍、每週兩段片由媒體池派送。
-- **安裝時揀 SFW 模式定 NSFW 模式。** SFW 模式會隱藏右排動作鍵、
-  性愛模式同回想模式。NSFW 模式（只限成人）有露骨對話（免費模型優先
-  路由）、動作鍵、對話／動作觸發嘅 POV 性愛模式片（全部 loop，有回想
-  畫廊同隱藏聊天欄掣）。
-- PIN 登入、匯出／清除資料、後端有限大小除錯 log（最多 300 行，
+- 全屏場景動畫角色：呼吸、乳搖（WebGL 權重遮罩，無殘影、背景靜止）、
+  自然眨眼，表情與姿勢會隨對話內容作出反應。
+- 以你的語言聊天，具備長期記憶（事實與滾動摘要）、情緒標籤、
+  `**動作**` 描寫、點擊／擁抱互動、自言自語，並可輸入 `/clear` 清除對話。
+- 每日隨機更換服裝（附換衣按鈕），可選由媒體池派送每日自拍與每週兩段影片。
+- **安裝時選擇 SFW 模式或 NSFW 模式。** SFW 模式會隱藏右側動作按鈕、
+  性愛模式與回想模式。NSFW 模式（只限成人）提供露骨對話（免費模型優先
+  路由）、動作按鈕，以及由對話／動作觸發的 POV 性愛模式影片（全部循環
+  播放，附回想畫廊與隱藏聊天欄按鈕）。
+- PIN 登入、匯出／清除資料、後端有限大小的除錯記錄（最多 300 行，
   永不記錄聊天內容或密鑰）。
-- 成本：Cloudflare Workers + D1 免費層（個人用量 US$0）；OpenRouter
-  免費模型優先，可選有上限嘅付費後備。
+- 成本：Cloudflare Workers 與 D1 免費層（個人用量為 US$0）；OpenRouter
+  以免費模型優先，可選設有上限的付費後備。
 
-### 點安裝
+### 安裝方法
 
-唔使自己手動裝——將呢條 repo link 交俾你嘅 AI Agent，同佢講：
+無須自行手動安裝——將此儲存庫連結交給你的 AI Agent，並告訴它：
 
-> 請幫我安裝呢個 AI 伴侶。先睇 README 同 AGENT-INSTALL.md，問我揀
-> SFW 定 NSFW 模式，然後用我嘅語言一步步引導我完成。
+> 請協助我安裝這個 AI 伴侶。先閱讀 README 與 AGENT-INSTALL.md，詢問我
+> 選擇 SFW 還是 NSFW 模式，然後以我的語言逐步引導我完成。
 
-你嘅 Agent 會：先問模式，再問伴侶嘅名、性格、樣貌同語言；手把手帶你
-註冊自己嘅 Cloudflare 同 OpenRouter 帳號（密碼、OTP、key 永遠由你自己
-輸入）；生成角色圖片；部署去你嘅帳號；最後同你喺手機驗證（加到主畫面）。
-如果現有模型／工具做唔到 NSFW，Agent 會解釋原因並建議改用 SFW 模式，
-唔會交一個壞嘅安裝俾你。
+你的 Agent 會：先詢問模式，再詢問伴侶的名稱、性格、外貌與語言；逐步帶領
+你註冊自己的 Cloudflare 與 OpenRouter 帳戶（密碼、OTP 與密鑰永遠由你
+親自輸入）；生成角色圖片；部署至你的帳戶；最後與你在手機上驗證（加入
+主畫面）。如果現有模型或工具無法實現 NSFW，Agent 會解釋原因並建議改用
+SFW 模式，不會交付一個損壞的安裝。
 
-手動安裝（如果你想）：將 `config.example.json` 複製做 `config.json`
-填好，行 `python3 scripts/configure.py`，建立 D1 資料庫並套用
-`schema.sql`，將角色圖片放 `public/assets/`，用 `wrangler secret put`
-設定四個 secret，然後 `wrangler deploy`。詳情見
+手動安裝（如有需要）：將 `config.example.json` 複製為 `config.json`
+並填寫，執行 `python3 scripts/configure.py`，建立 D1 資料庫並套用
+`schema.sql`，將角色圖片放入 `public/assets/`，以 `wrangler secret put`
+設定四個 secret，然後執行 `wrangler deploy`。詳情請參閱
 [AGENT-INSTALL.md](AGENT-INSTALL.md)。
 
 ---
@@ -126,8 +123,8 @@ questionnaire, config format, asset specs and troubleshooting are in
 4. Hand-hold registration of the **user's own** Cloudflare and
    OpenRouter accounts. Never ask for passwords, OTPs, card numbers or
    API keys in chat; the user types them into the providers' pages and
-   `wrangler secret put` prompts themselves. Never deploy to the
-   sharer's accounts — this kit contains none of their data.
+   `wrangler secret put` prompts themselves. Never deploy to
+   anyone else's accounts.
 5. Quote image/video generation counts and cost with a hard cap before
    generating; QA every image (count arms/hands/legs/feet); deliver
    every result for the user's inspection, even flawed ones.
