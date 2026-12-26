@@ -357,3 +357,8 @@ input:focus, textarea:focus { border-color: var(--pink); }
 .sex-chat-toggle.is-hidden{opacity:.82}
 .sex-chat-toggle.is-hidden .sex-chat-slash{display:block}
 #app.sex-chat-hidden .dialogue,#app.sex-chat-hidden .composer{display:none!important}
+
+.memory-page { position: fixed; inset: 0; z-index: 50; background: rgba(34,16,31,.98); padding: calc(1rem + env(safe-area-inset-top)) 1rem calc(1rem + env(safe-area-inset-bottom)); overflow-y: auto; animation: slide-in .25s ease-out; }
+.memory-page .drawer-head { gap: .8rem; margin-bottom: 1rem; }
+.memory-page .drawer-head h2 { flex: 1; text-align: center; font-size: 1.15rem; }
+.memory-add-row { position: sticky; bottom: 0; padding: .8rem 0 .2rem; background: rgba(34,16,31,.98); }

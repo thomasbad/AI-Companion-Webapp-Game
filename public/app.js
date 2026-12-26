@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v88";
+const APP_VERSION = "v90";
 const ADULT_MODE = true; // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
 function dbgLog() {}
@@ -1582,15 +1582,24 @@ $("toast-retry").addEventListener("click", async () => {
 function openDrawer() {
   $("drawer").classList.remove("hidden");
   $("drawer-backdrop").classList.remove("hidden");
-  loadStatus(); loadFacts();
+  loadStatus();
 }
 function closeDrawer() {
   $("drawer").classList.add("hidden");
   $("drawer-backdrop").classList.add("hidden");
+  closeMemoryPage();
 }
+function openMemoryPage() {
+  $("memory-page").classList.remove("hidden");
+  loadFacts();
+}
+function closeMemoryPage() { $("memory-page").classList.add("hidden"); }
 $("settings-btn").addEventListener("click", openDrawer);
 $("drawer-close").addEventListener("click", closeDrawer);
 $("drawer-backdrop").addEventListener("click", closeDrawer);
+$("memory-open").addEventListener("click", openMemoryPage);
+$("memory-back").addEventListener("click", closeMemoryPage);
+$("memory-close").addEventListener("click", closeDrawer);
 
 async function loadStatus() {
   try {
@@ -1631,6 +1640,7 @@ $("fact-add").addEventListener("click", async () => {
     input.value = ""; loadFacts();
   } catch { toast("加唔到，試多次啦。", false); }
 });
+$("fact-input").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("fact-add").click(); } });
 $("export-btn").addEventListener("click", async () => {
   try {
     const res = await fetch("/api/export");

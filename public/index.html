@@ -125,12 +125,8 @@
     <div id="status-box" class="status-box muted">載入中…</div>
   </section>
   <section>
-    <h3>__COMPANION_NAME__記得嘅事</h3>
-    <ul id="facts-list" class="facts-list"></ul>
-    <div class="row">
-      <input id="fact-input" type="text" placeholder="加一件事俾佢記住" maxlength="300">
-      <button id="fact-add" class="primary small">加入</button>
-    </div>
+    <h3>記憶</h3>
+    <button id="memory-open" class="ghost" type="button">__COMPANION_NAME__記得嘅事</button>
   </section>
   <section>
     <h3>資料</h3>
@@ -140,6 +136,20 @@
   </section>
 </div>
 <div id="drawer-backdrop" class="backdrop hidden"></div>
+<!-- Memory page -->
+<div id="memory-page" class="memory-page hidden" role="dialog" aria-modal="true" aria-label="__COMPANION_NAME__記得嘅事">
+  <div class="drawer-head">
+    <button id="memory-back" class="icon-btn" type="button" aria-label="返回設定">←</button>
+    <h2>__COMPANION_NAME__記得嘅事</h2>
+    <button id="memory-close" class="icon-btn" type="button" aria-label="關閉">✕</button>
+  </div>
+  <ul id="facts-list" class="facts-list"></ul>
+  <div class="row memory-add-row">
+    <input id="fact-input" type="text" placeholder="加一件事俾佢記住" maxlength="300" enterkeyhint="done">
+    <button id="fact-add" class="primary small" type="button">加入</button>
+  </div>
+</div>
+
 
 <div id="toast" class="toast hidden">
   <span id="toast-text"></span>
