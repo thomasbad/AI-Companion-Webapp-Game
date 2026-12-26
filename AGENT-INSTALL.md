@@ -189,7 +189,10 @@ get explicit confirmation before generating anything.
   Grep `public/index.html` and `public/app.js` for user-visible text and
   translate every string (buttons, placeholders, toasts, aria-labels,
   drawer). The PIN login page is handled separately via `pin_text` above. The template UI ships in Cantonese; if the dialogue
-  language is Cantonese you may leave this empty.
+  language is Cantonese you may leave this empty. Otherwise configure.py
+  enforces completeness (every Cantonese UI string in index.html plus the
+  curated app.js strings must be translated to a different value), so
+  copying config.example.json unchanged cannot ship a Cantonese UI.
 - `media_keywords`: words in their language that mean "send a selfie/video".
 - `outfits`: ["master"] plus one slug per extra outfit.
 - `mode`: `"sfw"` (Emotional Support mode) or `"nsfw"` (Secret Lover

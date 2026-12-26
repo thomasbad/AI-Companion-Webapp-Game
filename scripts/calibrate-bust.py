@@ -23,6 +23,14 @@ def sheet(images, out, cols=4, w=320):
     s.save(out, quality=88); print(out)
 
 def grid(paths, outdir):
+    # Closed-eye blink twins share the open image's bust position; they
+    # are never calibrated separately and only clutter the grid sheets.
+    paths = [p for p in paths if not p.stem.endswith("-closed")]
+    if not paths:
+        raise SystemExit("no open-eye images to grid (closed-eye twins are skipped)")
+    stems = [p.stem for p in paths]
+    if len(set(stems)) != len(stems):
+        raise SystemExit(f"duplicate image stems in grid input: {sorted(s for s in set(stems) if stems.count(s) > 1)}")
     outdir.mkdir(parents=True, exist_ok=True); items = []
     for p in paths:
         im = Image.open(p).convert("RGB"); W, H = im.size; d = ImageDraw.Draw(im)
@@ -36,15 +44,46 @@ def grid(paths, outdir):
     for i in range(0, len(items), 12):
         sheet(items[i:i+12], outdir / f"bust-grid-{i//12+1}.jpg")
 
+VARIANTS = ["expr-happy", "expr-teasing", "expr-shy", "expr-pout", "expr-love",
+            "expr-sleepy", "pose-lean", "pose-hair", "pose-kneel", "pose-side",
+            "pose-lie", "pose-stretch"]
+
+def expected_centers(cfg):
+    outfits = cfg.get("outfits") or ["master"]
+    plan = cfg.get("asset_plan") if isinstance(cfg.get("asset_plan"), dict) else {}
+    full = not (plan.get("full_expressions_poses") is False
+                or plan.get("expressions_and_poses") is False)
+    expected = []
+    for outfit in outfits:
+        expected.append(outfit)
+        if full:
+            expected += [f"{outfit}-{v}" if outfit != "master" else v for v in VARIANTS]
+    return expected
+
 def check(config, assets, outdir):
     cfg = json.loads(Path(config).read_text(encoding="utf-8")); centers = cfg.get("bust_centers") or {}
     assert cfg.get("bust_jiggle_enabled") and centers.get("master"), "enable jiggle + master centre first"
+    # Completeness: every outfit/variant the app can display needs its
+    # own calibrated centre; a partial set silently falls back to the
+    # master centre on other outfits (wrong position, visible warp).
+    expected = expected_centers(cfg)
+    missing_centers = [name for name in expected if name not in centers]
+    if missing_centers:
+        raise SystemExit(
+            f"bust_centers incomplete: {len(missing_centers)} missing "
+            f"(e.g. {', '.join(missing_centers[:8])}); calibrate every outfit/variant")
+    closed = [name for name in centers if name.endswith("-closed")]
+    if closed:
+        raise SystemExit(f"bust_centers must not contain closed-eye twins: {', '.join(sorted(closed)[:8])}")
+    extra = sorted(set(centers) - set(expected))
+    if extra:
+        print(f"warning: bust_centers has entries not in the asset plan: {', '.join(extra[:8])}")
     outdir.mkdir(parents=True, exist_ok=True); items = []; missing = []
     for name, vals in sorted(centers.items()):
         p = assets / f"{name}.webp"
         if not p.exists(): print("MISSING", p); missing.append(name); continue
         assert isinstance(vals, list) and len(vals) == 4 and all(
-            isinstance(v, (int, float)) and 0 <= v <= 1 for v in vals), f"bad centre {name}: {vals}"
+            isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1 for v in vals), f"bad centre {name}: {vals}"
         im = Image.open(p).convert("RGB"); W, H = im.size; d = ImageDraw.Draw(im)
         for cx, cy, col in [(vals[0], vals[1], "red"), (vals[2], vals[3], "lime")]:
             x, y, r = cx * W, cy * H, W * .155

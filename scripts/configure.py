@@ -42,10 +42,20 @@ assert chat_base_url.startswith("https://"), \
     "chat_base_url must be an https:// OpenAI-compatible base URL (no trailing /chat/completions)"
 from urllib.parse import urlparse as _urlparse
 _parsed_base = _urlparse(chat_base_url)
+try:
+    _base_port = _parsed_base.port  # raises on out-of-range / illegal ports
+except ValueError:
+    raise SystemExit("chat_base_url has an illegal port (must be 1-65535)")
 assert _parsed_base.hostname and not _parsed_base.username and not _parsed_base.password \
     and not _parsed_base.query and not _parsed_base.fragment \
-    and not any(ord(c) <= 32 for c in chat_base_url), \
-    "chat_base_url must not contain credentials, query, fragment or whitespace (keys go in secrets, never in config)"
+    and not any(ord(c) <= 32 or ord(c) == 127 for c in chat_base_url) \
+    and "\\" not in chat_base_url \
+    and re.fullmatch(r"[A-Za-z0-9.-]+|[0-9A-Fa-f:]+", _parsed_base.hostname) \
+    and ".." not in _parsed_base.hostname \
+    and not _parsed_base.hostname.startswith((".", "-")) \
+    and not _parsed_base.hostname.endswith((".", "-")) \
+    and (_base_port is None or 1 <= _base_port <= 65535), \
+    "chat_base_url must be https://host[:port][/path] without credentials, query, fragment, whitespace or illegal characters (keys go in secrets, never in config)"
 _primary_cfg = cfg.get("primary_models") or cfg.get("free_models")
 if chat_provider == "openai-compatible":
     assert _primary_cfg and str(_primary_cfg).strip(), \
@@ -60,9 +70,11 @@ if cfg.get("fallback_models") is not None:
 elif chat_provider == "openai-compatible":
     fallback_models = ",".join(filter(None, [cfg.get("fallback_model"), cfg.get("fallback_model_2")]))
 else:
+    # An explicitly empty legacy slot disables that model; only an absent
+    # key gets the default (empty must never resurrect a paid fallback).
     fallback_models = ",".join(filter(None, [
-        cfg.get("fallback_model", "cognitivecomputations/dolphin-mistral-24b-venice-edition"),
-        cfg.get("fallback_model_2", "thedrummer/cydonia-24b-v4.1")]))
+        cfg["fallback_model"] if "fallback_model" in cfg else "cognitivecomputations/dolphin-mistral-24b-venice-edition",
+        cfg["fallback_model_2"] if "fallback_model_2" in cfg else "thedrummer/cydonia-24b-v4.1"]))
 assert isinstance(primary_models, str) and any(m.strip() for m in primary_models.split(",")), \
     "primary_models must list at least one model"
 assert isinstance(nsfw_models, str) and any(m.strip() for m in nsfw_models.split(",")), \
@@ -94,8 +106,10 @@ for _k in ("selfie_captions", "video_captions"):
 assert isinstance(cfg.get("chat_auth_header", "authorization"), str), \
     "chat_auth_header must be a string"
 _lang = cfg.get("lang_tag", "en")
-assert isinstance(_lang, str) and re.fullmatch(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*", _lang), \
-    "lang_tag must be a BCP-47 tag with hyphens (e.g. zh-Hant-TW, en-US), not zh_TW"
+assert isinstance(_lang, str) and re.fullmatch(
+    r"[A-Za-z]{2,3}(-[A-Za-z]{4})?(-([A-Za-z]{2}|[0-9]{3}))?(-[A-Za-z0-9]{5,8}|-[0-9][A-Za-z0-9]{3})*",
+    _lang), \
+    "lang_tag must be a valid BCP-47 tag (language[-script][-region], e.g. zh-Hant-TW, en-US), not zh_TW or en-x"
 for _k in ("worker_name", "database_name"):
     assert re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", str(cfg.get(_k, "ai-companion"))), \
         f"bad {_k}: 1-63 chars, lowercase letters/digits/hyphens, not ending in a hyphen"
@@ -104,7 +118,7 @@ if cfg.get("bust_jiggle_enabled"):
     assert isinstance(_centers, dict), "bust_centers must be an object like {\"master\": [lx, ly, rx, ry]}"
     assert _centers.get("master"), "bust_jiggle_enabled requires calibrated bust_centers.master (AGENT-INSTALL.md Step 6)"
     for _key, _vals in _centers.items():
-        assert isinstance(_vals, list) and len(_vals) == 4 and all(isinstance(v,(int,float)) and 0 <= v <= 1 for v in _vals), f"bad bust center {_key}: {_vals}"
+        assert isinstance(_vals, list) and len(_vals) == 4 and all(isinstance(v,(int,float)) and not isinstance(v,bool) and 0 <= v <= 1 for v in _vals), f"bad bust center {_key}: {_vals}"
 if (ROOT / "src/character.js").exists() or "__COMPANION_NAME__" not in (ROOT / "public/app.js").read_text(encoding="utf-8"):
     raise SystemExit("configure.py has already run on this copy: start from a fresh unzip/clone and re-apply config.json (see upgrade guide)")
 
@@ -132,7 +146,19 @@ if isinstance(_plan, dict) and _plan.get("extra_outfits") is not None:
     assert _plan["extra_outfits"] == len(outfits) - 1, \
         "asset_plan.extra_outfits does not match outfits list length - 1"
 assert len(set(outfits)) == len(outfits), "outfits must not contain duplicates"
-assert len(outfits) <= 57, "too many outfits: assets table cap allows at most 57 outfits with full variants"
+# Outfit cap vs the 1500-row D1 assets quota: full variants cost 26
+# assets per outfit (main+closed + 12 variants + 12 closed twins),
+# main-only costs 2; reserve room for background/icons, the 22 sex
+# clips when enabled, and one temp upload for atomic overwrite.
+_plan0 = cfg.get("asset_plan") if isinstance(cfg.get("asset_plan"), dict) else {}
+_full_variants = not (_plan0.get("full_expressions_poses") is False
+                      or _plan0.get("expressions_and_poses") is False)
+_per_outfit = 26 if _full_variants else 2
+_reserved_assets = 4 + (22 if (mode == "nsfw" and cfg.get("sex_mode_enabled")) else 0) + 1
+_max_outfits = (1500 - _reserved_assets) // _per_outfit
+assert len(outfits) <= _max_outfits, (
+    f"too many outfits: {len(outfits)} x {_per_outfit} assets + {_reserved_assets} reserved "
+    f"exceeds the 1500-row D1 assets quota (max {_max_outfits} outfits with this asset plan)")
 assert len(cfg["system_prompt"]) <= 20000, "system_prompt too long (max 20000 chars)"
 _variants_all = ["expr-happy","expr-teasing","expr-shy","expr-pout","expr-love","expr-sleepy",
                  "pose-lean","pose-hair","pose-kneel","pose-side","pose-lie","pose-stretch"]
@@ -192,7 +218,7 @@ if mode == "nsfw" and cfg.get("sex_mode_enabled"):
              "paizuri-blowjob","paizuri-oral-ejaculation"}
     assert set(_sl) >= _need and all(isinstance(v, str) and v for v in _sl.values()), \
         "sex_mode_enabled requires sex_labels for all 22 modes in the dialogue language"
-if mode == "nsfw" and cfg.get("toy_buttons_enabled", True):
+if mode == "nsfw" and cfg.get("toy_buttons_enabled") is True:  # opt-in only; omitted = off
     _ta = cfg.get("toy_actions") or {}
     assert set(_ta) >= {"egg","wand","whip","mouth","finger"}, \
         "toy_buttons_enabled requires toy_actions for all five buttons in the dialogue language"
@@ -213,13 +239,20 @@ for _k in ("extra_nsfw_keywords", "extra_refusal_phrases"):
            and all(isinstance(x, str) and x for x in cfg[_k])), f"{_k} must be a list of strings"
 assert isinstance(cfg.get("media_keywords", {}), dict), "media_keywords must be an object"
 for _k, _v in (cfg.get("media_keywords") or {}).items():
-    assert _k in ("selfie", "video") and isinstance(_v, list) and all(
-        isinstance(x, str) and x.strip() for x in _v), f"bad media_keywords.{_k}"
+    assert _k in ("selfie", "video") and isinstance(_v, list) and len(_v) <= 20 and all(
+        isinstance(x, str) and x.strip() and len(x) <= 40
+        and not any(ord(c) < 32 or ord(c) == 127 for c in x) for x in _v), \
+        f"bad media_keywords.{_k}: words must be <=40 chars without newlines/control characters (they are embedded in a JS regex)"
+_tz = str(cfg.get("timezone", "Asia/Hong_Kong"))
+assert re.fullmatch(r"[A-Za-z_]+(/[A-Za-z0-9_+-]+)+|UTC|GMT", _tz) \
+    and not _tz.startswith(("posix/", "right/", "Factory", "localtime")) \
+    and _tz not in ("Factory", "localtime"), \
+    f"bad timezone: {_tz!r} (use an IANA name Intl accepts, e.g. Asia/Hong_Kong, Europe/London, UTC)"
 try:
     if ZoneInfo is not None:
-        ZoneInfo(str(cfg.get("timezone", "Asia/Hong_Kong")))
+        ZoneInfo(_tz)
 except (ZoneInfoNotFoundError, ValueError, KeyError):
-    raise SystemExit(f"bad timezone: {cfg.get('timezone')!r} (use an IANA name, e.g. Asia/Hong_Kong)")
+    raise SystemExit(f"bad timezone: {_tz!r} (use an IANA name, e.g. Asia/Hong_Kong)")
 assert re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(cfg.get("selfie_time", "22:00"))), \
     "selfie_time must be HH:MM (00:00-23:59)"
 _vd = [d.strip() for d in str(cfg.get("video_days", "3,6")).split(",") if d.strip()]
@@ -237,7 +270,9 @@ assert re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9a-z]+", _auth_header) and _auth_header
     "content-type", "host", "cookie", "content-length"), "bad chat_auth_header"
 for _k in chat_extra_headers:
     assert re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", str(_k)) and str(_k).lower() not in (
-        "content-type", "host", "cookie", "content-length", "authorization"), f"bad chat_extra_headers key: {_k}"
+        "content-type", "host", "cookie", "content-length", "authorization",
+        "transfer-encoding", "connection", _auth_header), \
+        f"bad chat_extra_headers key: {_k} (must not overwrite the auth header {_auth_header!r} or framing headers)"
     assert isinstance(chat_extra_headers[_k], str), "chat_extra_headers values must be strings"
 
 def patch(rel, fn):
@@ -272,8 +307,50 @@ assert all(isinstance(pin_text[k], str) and pin_text[k] for k in PIN_DEFAULTS), 
 assert "{minutes}" in pin_text["lock_minutes"] and "{seconds}" in pin_text["lock_seconds"], \
     "pin_text lock_minutes/lock_seconds must keep {minutes}/{seconds}"
 _lang = str(cfg.get("dialogue_language", "")).lower()
-if not cfg.get("pin_text") and not any(k in _lang for k in ("cantonese", "粵", "廣東", "广东")):
-    raise SystemExit("pin_text missing: translate the PIN page into the user's language system first (AGENT-INSTALL.md Step 3)")
+_is_cantonese = any(k in _lang for k in ("cantonese", "粵", "廣東", "广东", "yue"))
+_lang_tag = str(cfg.get("lang_tag", "en")).lower()
+if _is_cantonese and not _lang_tag.startswith(("zh", "yue")):
+    raise SystemExit("dialogue_language is Cantonese but lang_tag is not zh/yue: fix lang_tag (e.g. zh-Hant-HK) so the PIN/UI language guard cannot be bypassed")
+if not _is_cantonese:
+    if not cfg.get("pin_text"):
+        raise SystemExit("pin_text missing: translate the PIN page into the user's language system first (AGENT-INSTALL.md Step 3)")
+    # Copying the example/defaults is not a translation.
+    for _k in ("prompt", "button", "wrong"):
+        if pin_text[_k] == PIN_DEFAULTS[_k]:
+            raise SystemExit(f"pin_text.{_k} is still the Cantonese default: translate the PIN page first")
+    # UI completeness: every Cantonese string in index.html plus the
+    # curated app.js UI strings must have a ui_translations entry whose
+    # value actually differs from the original. An empty map (as in
+    # config.example.json) therefore cannot ship a Cantonese UI.
+    _html = (ROOT / "public/index.html").read_text(encoding="utf-8")
+    _required = set()
+    for _m in re.finditer(r">([^<]*[\u4e00-\u9fff][^<]*)<", _html):
+        _s = _m.group(1).strip()
+        if _s and "__PIN_" not in _s:
+            _required.add(_s)
+    for _m in re.finditer(r'(?:aria-label|placeholder|title)="([^"]*[\u4e00-\u9fff][^"]*)"', _html):
+        _required.add(_m.group(1).strip())
+    _required |= {
+        "傳唔到", "重試", "重試緊…", "對話已清除。", "清除唔到，試多次啦。",
+        "訊息太長，請分開幾段傳送。", "匯出失敗。", "檔案太大，匯入唔到。",
+        "呢個檔案唔係有效嘅 JSON。", "呢個檔案唔係匯出紀錄格式。",
+        "匯入失敗，檢查檔案格式再試。", "刪除失敗。", "登出失敗，工作階段未撤銷，請再試一次。",
+        "載入唔到狀態。", "加唔到，試多次啦。", "放大", "下載",
+        "長按圖片／影片揀「儲存」啦。", "刪除",
+    }
+    if not (mode == "nsfw" and cfg.get("toy_buttons_enabled") is True):
+        _required -= {"震蛋", "自慰器", "皮鞭", "嘴巴", "手指", "同__COMPANION_NAME__互動"}
+    if not (mode == "nsfw" and cfg.get("sex_mode_enabled")):
+        _required -= {"性愛模式", "退出性愛模式", "✕ 退出", "隱藏聊天欄",
+                      "隱藏／顯示聊天欄", "回想模式", "回想", "關閉回想"}
+    _ui = cfg.get("ui_translations") or {}
+    _missing = sorted(s for s in _required
+                      if not _ui.get(s) or _ui.get(s) == s)
+    if _missing:
+        raise SystemExit(
+            "ui_translations incomplete for a non-Cantonese dialogue language: "
+            f"{len(_missing)} UI strings untranslated, e.g. {_missing[:6]} "
+            "(translate every visible string; see AGENT-INSTALL.md Step 3)")
 def pin_replace(t, js_strings=False):
     # app.js placeholders sit inside double-quoted JS strings: escape them.
     # index.html placeholders are HTML text / attribute: HTML-escape them.
@@ -326,14 +403,8 @@ sys.excepthook = _rollback
 # ---- src/index.js
 def fix_index(t):
     t = t.replace('"Asia/Hong_Kong"', js(cfg.get("timezone", "Asia/Hong_Kong")))
-    t = t.replace("companion_session", "companion_session")
     t = t.replace('"__APP_NAME__"', js(app_name))
-    t = t.replace("companion-export.json", "companion-export.json")
     t = t.replace("__COMPANION_NAME__", js_inner(name)).replace("__APP_NAME__", js_inner(app_name))
-    # drop the Cantonese-specific self-reference rewrite
-    t = re.sub(r"\n  // Companion's self-reference.*?\n  text = text\.replaceAll.*?\n", "\n", t, flags=re.S)
-    t = t.replace('.replaceAll("人家", "人哋")', "")
-    t = t.replace('text || raw.trim().replaceAll("人家", "人哋")', "text || raw.trim()")
     # summary prompt + labels in the dialogue language (agent may refine)
     t = t.replace("你係對話摘要助手。用繁體中文將對話濃縮成300字內摘要，保留重要事實、情感狀態、承諾同未完話題。只輸出摘要，唔好加任何標籤。",
                   js_inner(cfg.get("summary_prompt",
@@ -372,23 +443,14 @@ def fix_app(t):
     # blink tables: one default row per outfit (agent calibrates, step 6)
     cal_row = ",".join(["225,-10,2,0"] * 13)
     eye_row = ",".join(["4510,1670,400"] * 13)
-    # Preserve calibration already edited into the template when its row
-    # count matches the outfit count; only reset to defaults otherwise.
-    def _rows(name):
-        m = re.search(rf'const {name} =\n((?:".*?"\+?\n?)+);', t)
-        if not m: return None
-        joined = "".join(re.findall(r'"([^"]*)"', m.group(1)))
-        return joined.count(";") + 1 if joined else 0
-    if _rows("BLINK_CAL_DATA") != len(outfits):
-        t = re.sub(r'const BLINK_CAL_DATA =\n(?:".*?"\+?\n?)+;',
-                   lambda _: f'const BLINK_CAL_DATA = {js(";".join([cal_row]*len(outfits)))};', t)
-    if _rows("BLINK_EYE_DATA") != len(outfits):
-        t = re.sub(r'const BLINK_EYE_DATA =\n(?:".*?"\+?\n?)+;',
-                   lambda _: f'const BLINK_EYE_DATA = {js(";".join([eye_row]*len(outfits)))};', t)
-    t = t
-    t = t
-    t = t
-    t = t
+    # Always reset blink tables to generic defaults for the configured
+    # outfit count: preserving template rows would inherit another
+    # character's calibration whenever the outfit count happened to
+    # match (the template ships 30 rows). Calibrate after configure.
+    t = re.sub(r'const BLINK_CAL_DATA =\n(?:".*?"\+?\n?)+;',
+               lambda _: f'const BLINK_CAL_DATA = {js(";".join([cal_row]*len(outfits)))};', t)
+    t = re.sub(r'const BLINK_EYE_DATA =\n(?:".*?"\+?\n?)+;',
+               lambda _: f'const BLINK_EYE_DATA = {js(";".join([eye_row]*len(outfits)))};', t)
     t = re.sub(r"const TAP_LINES = \[.*?\];",
                lambda _: f"const TAP_LINES = {js(cfg['tap_lines'])};", t, flags=re.S)
     t = re.sub(r"const ZONE_LINES = \{.*?\};",
@@ -398,7 +460,7 @@ def fix_app(t):
     if cfg.get("emotion_labels"):
         t = re.sub(r"const EMOTION_LABELS = \{.*?\};",
                    lambda _: f"const EMOTION_LABELS = {js(cfg['emotion_labels'])};", t, flags=re.S)
-    if mode == "sfw" or not cfg.get("toy_buttons_enabled", True):
+    if mode == "sfw" or cfg.get("toy_buttons_enabled") is not True:
         i = t.index("const TOY_ACTIONS"); j = t.index("{", i); depth = 0; k = j
         while True:
             if t[k] == "{": depth += 1
@@ -458,7 +520,6 @@ def fix_html(t):
             t = t.replace(src, html.escape(dst, quote=True))
     t = (t.replace("__APP_NAME__", html.escape(app_name, quote=True))
            .replace("__COMPANION_NAME__", html.escape(name, quote=True)))
-    t = t
     t = re.sub(r"<script>try\{Object\.keys\(localStorage\).*?</script>\n", "", t)
     if not cfg.get("sex_mode_enabled"):
         t = t.replace('id="recall-btn"', 'id="recall-btn" style="display:none"')
@@ -466,7 +527,7 @@ def fix_html(t):
         t = t.replace('id="sex-video"', 'id="sex-video" style="display:none"')
         t = t.replace('id="sex-exit"', 'id="sex-exit" style="display:none"')
         t = t.replace('id="sex-chat-toggle"', 'id="sex-chat-toggle" style="display:none"')
-    if not cfg.get("toy_buttons_enabled", True):
+    if cfg.get("toy_buttons_enabled") is not True:
         t = t.replace('id="toy-bar"', 'id="toy-bar" style="display:none"')
     if len(outfits) < 2:
         t = t.replace('id="outfit-btn"', 'id="outfit-btn" style="display:none"')
@@ -538,5 +599,12 @@ for _f in ("public/app.js","public/index.html","src/index.js"):
     assert "__COMPANION_NAME__" not in _t and "__LANG_TAG__" not in _t and "__TIMEZONE__" not in _t, f"unresolved placeholder in {_f}"
 _app=(ROOT/"public/app.js").read_text()
 assert ("const ADULT_MODE = false;" in _app) == (mode=="sfw"), "ADULT_MODE postcondition failed"
+assert ("const SEX_MODE_ENABLED = false;" in _app) == (not cfg.get("sex_mode_enabled")), "SEX_MODE_ENABLED mapping failed"
+assert ("const OUTFIT_ROTATION_ENABLED = false;" in _app) == (cfg.get("outfit_rotation_enabled") is False), "outfit rotation mapping failed"
+_wrangler=(ROOT/"wrangler.toml").read_text()
+assert f'DAILY_SELFIE_ENABLED = "{"0" if cfg.get("daily_selfie_enabled") is False else "1"}"' in _wrangler, "daily selfie mapping failed"
+assert f'WEEKLY_VIDEO_ENABLED = "{"0" if cfg.get("weekly_video_enabled") is False else "1"}"' in _wrangler, "weekly video mapping failed"
+_html_out=(ROOT/"public/index.html").read_text()
+assert ('id="toy-bar" style="display:none"' in _html_out) == (cfg.get("toy_buttons_enabled") is not True), "toy bar mapping failed"
 print(f"Configured '{name}' ({app_name}), mode={mode}, outfits={outfits}, "
       f"sex_mode={bool(cfg.get('sex_mode_enabled'))}. Next: AGENT-INSTALL.md step 6 (assets) then deploy.")

@@ -1,7 +1,7 @@
 // Basic offline shell cache. /api/* is NEVER cached (private chat + media).
-const CACHE = "companion-shell-v107";
+const CACHE = "companion-shell-v108";
 const SHELL = [
-  "/", "/index.html", "/app.js?v=105", "/styles.css?v=105",
+  "/", "/index.html", "/app.js?v=107", "/styles.css?v=107",
   "/manifest.webmanifest", "/assets/hi/master.webp",
 ];
 
@@ -26,8 +26,15 @@ self.addEventListener("fetch", (event) => {
   }
   // Shell code: always network, bypass HTTP cache; cache only offline fallback.
   const isShell = url.pathname === "/" || /\.(html|js|css)$/.test(url.pathname);
+  // Protected assets (everything under /assets/ except the public login
+  // master, background and icons) bypass the HTTP cache entirely, so
+  // logout cannot leave private images replayable from cache.
+  const isPublicAsset = /^\/assets\/(hi\/)?[a-z-]*master\.webp$/.test(url.pathname)
+    || url.pathname === "/assets/bedroom-bg.webp"
+    || /^\/assets\/(icon-|apple-touch-icon)/.test(url.pathname);
+  const isProtectedAsset = url.pathname.startsWith("/assets/") && !isPublicAsset;
   event.respondWith(
-    fetch(event.request, isShell ? { cache: "no-store" } : undefined).then((res) => {
+    fetch(event.request, (isShell || isProtectedAsset) ? { cache: "no-store" } : undefined).then((res) => {
       const cacheable = isShell || url.pathname === "/manifest.webmanifest" ||
         /^\/assets\/(icon-|apple-touch-icon)/.test(url.pathname) || url.pathname === "/assets/bedroom-bg.webp" ||
         url.pathname === "/assets/hi/master.webp";

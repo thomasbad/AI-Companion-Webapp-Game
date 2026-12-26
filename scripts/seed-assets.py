@@ -20,8 +20,12 @@ renamed over the target. Exits non-zero if any file fails.
 import base64, json, os, re, sys, urllib.parse, urllib.request, urllib.error, uuid
 from pathlib import Path
 
-BASE = os.environ.get("COMPANION_URL", "").rstrip("/")
-TOKEN = os.environ.get("UPLOAD_TOKEN", "")
+BASE = (os.environ.get("COMPANION_URL") or os.environ.get("SAYA_URL") or "").rstrip("/")
+TOKEN = os.environ.get("UPLOAD_TOKEN") or os.environ.get("SAYA_UPLOAD_TOKEN") or ""
+if not TOKEN and os.environ.get("UPLOAD_TOKEN_FILE"):
+    _tf = Path(os.environ["UPLOAD_TOKEN_FILE"]).expanduser()
+    if _tf.is_file():
+        TOKEN = _tf.read_text(encoding="utf-8").strip()
 EXTS = {".webp", ".png", ".jpg", ".jpeg", ".mp4"}
 CHUNK = 600_000  # base64 chars per request, under the 900k endpoint cap
 
@@ -32,14 +36,28 @@ if _u.scheme != "https" and _u.hostname not in ("localhost", "127.0.0.1", "::1")
     sys.exit("COMPANION_URL must be https:// (the upload token must not travel in plaintext)")
 
 def served_path(path):
-    parts = path.resolve().parts
+    # Do NOT resolve symlinks here: mapping follows the path as given,
+    # so public/assets/hi/x.webp always serves at /assets/hi/x.webp.
+    # (Symlinked files/dirs are rejected in main() instead of silently
+    # uploading a target from outside the asset tree.)
+    parts = Path(os.path.abspath(path)).parts
+    # The public root is the "public" segment followed by "assets";
+    # prefer the last such segment so a kit living under a folder named
+    # public still maps correctly, while an asset subfolder literally
+    # named public (public/assets/public/x.webp) is kept intact.
+    candidates = [i for i in range(len(parts) - 1)
+                  if parts[i] == "public" and parts[i + 1] == "assets"]
+    if candidates:
+        rel = Path(*parts[candidates[-1] + 1:])
+        suf = ".jpg" if rel.suffix.lower() == ".jpeg" else rel.suffix.lower()
+        return "/" + rel.with_suffix(suf).as_posix()
     if "public" in parts:
-        # Last occurrence: the kit may itself live under a folder named public.
         idx = len(parts) - 1 - parts[::-1].index("public")
         rel = Path(*parts[idx + 1:])
-        suf = ".jpg" if rel.suffix.lower()==".jpeg" else rel.suffix.lower()
+        suf = ".jpg" if rel.suffix.lower() == ".jpeg" else rel.suffix.lower()
         return "/" + rel.with_suffix(suf).as_posix()
-    name=path.name.lower(); return "/assets/" + (name[:-5]+".jpg" if name.endswith(".jpeg") else name)
+    name = path.name.lower()
+    return "/assets/" + (name[:-5] + ".jpg" if name.endswith(".jpeg") else name)
 
 def post(payload, endpoint="/api/asset-upload"):
     req = urllib.request.Request(
@@ -86,9 +104,24 @@ def main():
     files = []; skipped = 0
     for arg in sys.argv[1:]:
         p = Path(arg)
+        if p.is_symlink():
+            print(f"SKIP {arg}: symlinks are not uploaded (copy the real file into the asset tree first)")
+            skipped += 1; continue
         if p.is_dir():
-            files += sorted(f for f in p.rglob("*")
-                            if f.is_file() and f.suffix.lower() in EXTS)
+            for f in sorted(p.rglob("*")):
+                if f.is_symlink():
+                    if f.suffix.lower() in EXTS:
+                        print(f"SKIP {f}: symlinks are not uploaded"); skipped += 1
+                    continue
+                # Reject files under a symlinked subdirectory too.
+                rel_parts = f.relative_to(p).parts[:-1]
+                if any((p.joinpath(*rel_parts[:i + 1])).is_symlink()
+                       for i in range(len(rel_parts))):
+                    if f.suffix.lower() in EXTS:
+                        print(f"SKIP {f}: under a symlinked directory"); skipped += 1
+                    continue
+                if f.is_file() and f.suffix.lower() in EXTS:
+                    files.append(f)
         elif p.is_file() and p.suffix.lower() in EXTS:
             files.append(p)
         else:

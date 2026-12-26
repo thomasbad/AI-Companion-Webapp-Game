@@ -138,6 +138,7 @@ WHEN LENGTH(COALESCE(NEW.data,'')) > 950000
   OR LENGTH(NEW.r2_key) > 128
   OR (NEW.content_hash IS NOT NULL AND LENGTH(NEW.content_hash) != 64)
   OR (SELECT COUNT(*) FROM media_pool) >= 300
+  OR (SELECT COALESCE(SUM(LENGTH(data)),0) FROM media_pool) + LENGTH(COALESCE(NEW.data,'')) > 50000000
 BEGIN SELECT RAISE(ABORT, 'media rejected'); END;
 CREATE TRIGGER IF NOT EXISTS trg_media_guard_update BEFORE UPDATE ON media_pool
 WHEN LENGTH(COALESCE(NEW.data,'')) > 950000
@@ -176,7 +177,7 @@ WHEN LENGTH(NEW.path) > 128 OR LENGTH(NEW.data) > 1000000
     'text/css; charset=utf-8','application/manifest+json; charset=utf-8',
     'text/javascript')
   OR (NEW.path NOT IN (SELECT path FROM assets)
-      AND (SELECT COUNT(*) FROM assets) >= 1500)
+      AND (SELECT COUNT(*) FROM assets) >= CASE WHEN NEW.path LIKE '%.tmp-%' THEN 1510 ELSE 1500 END)
 BEGIN SELECT RAISE(ABORT, 'asset rejected'); END;
 CREATE TRIGGER IF NOT EXISTS trg_assets_guard_update BEFORE UPDATE ON assets
 WHEN LENGTH(NEW.path) > 128 OR LENGTH(NEW.data) > 1000000

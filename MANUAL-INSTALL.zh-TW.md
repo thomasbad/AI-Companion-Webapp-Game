@@ -70,10 +70,10 @@ cp config.example.json config.json
 | `outfits` | `["master"]` 加每套額外服裝的 slug（小寫英文字母、數字、連字號），例如 `["master","outfit-01-maid"]`。**第一項必須是 `master`** |
 | `asset_plan` | `{"expressions_and_poses": true/false, "extra_outfits": 數量}` |
 | `bust_jiggle_enabled` / `bust_centers` | 乳搖開關與校準中心（第 6.5 節）；關閉時填 `false` 與 `{}` |
-| `sex_mode_enabled` / `toy_buttons_enabled` | 只限秘密情人模式；情感支援模式會被強制關閉 |
+| `sex_mode_enabled` / `toy_buttons_enabled` | 只限秘密情人模式，兩者均為主動啟用（省略/`false` = 關閉）；情感支援模式會被強制關閉 |
 | `sex_labels` | 性愛模式 22 個模式在回想畫廊的顯示名稱（slug 見第 6.4 節）；不啟用填 `null` |
 | `toy_actions` | 右側動作按鈕（egg/wand/whip/mouth/finger）；每項格式為 `{"emotion":"teasing","impulse":1,"vibrate":[30],"lines":["...","...","..."]}`；不啟用填 `null` |
-| `daily_selfie_enabled` / `weekly_video_enabled` / `outfit_rotation_enabled` / `sfw_paid_fallback` | JSON 布林值（`true`/`false`，不可加引號）：每日自拍、每週影片、每日換衣、情感支援模式可否使用付費後備 |
+| `daily_selfie_enabled` / `weekly_video_enabled` / `outfit_rotation_enabled` / `sfw_paid_fallback` | JSON 布林值（`true`/`false`，不可加引號）：每日自拍、每週影片、每日換衣（省略時預設開啟）、情感支援模式可否使用付費後備（省略時預設關閉）。關閉派送不會停用聊天時主動要求媒體 |
 | `summary_prompt` / `memory_heading` / `summary_heading` / `old_summary_label` / `recent_label` / `user_label` / `key_limit_error` / `paid_cap_error` | 摘要、記憶標題與付費後備錯誤訊息的在地化文字；請以對話語言填寫，否則使用英文預設 |
 | `timezone` / `selfie_time` / `video_days` | 時區、自拍派送時間（如 `22:00`）、影片派送星期（如 `"3,6"` = 星期三、六） |
 | `worker_name` / `database_name` / `database_id` | Worker 與 D1 名稱；`database_id` 在第 4 節建立 D1 後填入 |

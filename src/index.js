@@ -20,7 +20,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 //   compatible endpoint, a self-hosted gateway, ...). The API key secret
 //   is CHAT_API_KEY (OPENROUTER_API_KEY is still accepted as a fallback
 //   so existing installations keep working unchanged).
-const WORKER_VERSION = "v107";
+const WORKER_VERSION = "v108";
 // Bounded debug log (ring buffer in D1): at most 300 rows, each detail
 // truncated to 500 chars, so the table stays under ~200KB forever.
 // Never log chat text, PINs, tokens, or API keys.
@@ -30,10 +30,17 @@ let debugLogTableReady = false;
 
 function sanitizeLogDetail(detail) {
   return String(detail ?? "")
-    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer ***")
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer ***")
     .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "sk-***")
-    .replace(/("(?:pin|token|api[_-]?key|password|secret)"\s*:\s*")[^"]*(")/gi, "$1***$2")
+    .replace(/("(?:pin|token|api[_-]?key|password|secret|authorization|cookie|x-upload-token)"\s*:\s*")[^"]*(")/gi, "$1***$2")
+    .replace(/\b(authorization|x-api-key|api[-_]?key|x-upload-token|cookie|token|secret|password|pin)\s*[:=]\s*[^\s,;]+/gi, "$1=***")
     .slice(0, DEBUG_LOG_MAX_DETAIL);
+}
+function redactSecret(text, secret) {
+  let out = String(text ?? "");
+  if (secret && String(secret).length >= 4) out = out.split(String(secret)).join("***");
+  return sanitizeLogDetail(out);
 }
 
 async function ensureDebugLogTable(env) {
@@ -170,31 +177,52 @@ async function hmac(secret, message) {
   return new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(message)));
 }
 
+let settingsTableReady = false;
+async function ensureSettingsTable(env) {
+  if (settingsTableReady) return;
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+  ).run();
+  settingsTableReady = true;
+}
+// Fail closed: a DB error must never resurrect revoked sessions by
+// silently reading epoch 0, so epoch reads throw instead of defaulting.
 async function sessionEpoch(env) {
-  const row = await env.DB.prepare("SELECT value FROM settings WHERE key='session_epoch'")
-    .first().catch(() => null);
-  return parseInt(row?.value, 10) || 0;
+  await ensureSettingsTable(env);
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE key='session_epoch'").first();
+  const n = parseInt(row?.value, 10);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
 }
 async function bumpSessionEpoch(env) {
+  await ensureSettingsTable(env);
   await env.DB.prepare(
     "INSERT INTO settings (key, value) VALUES ('session_epoch', '1') " +
     "ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)",
   ).run(); // propagate: callers must not claim revocation that failed
 }
 async function dataEpoch(env) {
-  const row = await env.DB.prepare("SELECT value FROM settings WHERE key='data_epoch'")
-    .first().catch(() => null);
-  return parseInt(row?.value, 10) || 0;
+  await ensureSettingsTable(env);
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE key='data_epoch'").first();
+  const n = parseInt(row?.value, 10);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
 }
 async function bumpDataEpoch(env) {
+  await ensureSettingsTable(env);
   await env.DB.prepare(
     "INSERT INTO settings (key, value) VALUES ('data_epoch', '1') " +
     "ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)",
   ).run();
 }
+async function pinFingerprint(env) {
+  // Changing APP_PIN revokes every existing session: cookies carry an
+  // HMAC fingerprint of the PIN they were issued under (never the PIN).
+  return b64url(await hmac(env.SESSION_SECRET, `pin:${env.APP_PIN || ""}`)).slice(0, 22);
+}
 async function makeSessionCookie(env) {
   const exp = Math.floor(Date.now() / 1000) + SESSION_DAYS * 86400;
-  const payload = b64url(enc.encode(JSON.stringify({ exp, epoch: await sessionEpoch(env) })));
+  const payload = b64url(enc.encode(JSON.stringify({
+    exp, epoch: await sessionEpoch(env), pin: await pinFingerprint(env),
+  })));
   const sig = b64url(await hmac(env.SESSION_SECRET, payload));
   return `${SESSION_COOKIE}=${payload}.${sig}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}`;
 }
@@ -211,9 +239,11 @@ async function hasSession(request, env) {
   try {
     const data = JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/")));
     return typeof data.exp === "number" && data.exp > Date.now() / 1000
-      && (data.epoch || 0) === await sessionEpoch(env);
+      && (data.epoch || 0) === await sessionEpoch(env)
+      && typeof data.pin === "string"
+      && await safeEqual(data.pin, await pinFingerprint(env));
   } catch {
-    return false;
+    return false; // malformed cookie or epoch DB error: fail closed (401)
   }
 }
 
@@ -308,10 +338,16 @@ function loginLockedResponse(retryAfter) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Hong Kong wall-clock parts for a given instant.
+// Validate the configured timezone once: an invalid IANA name must not
+// throw on every request (configure.py also validates it up front).
+const SAFE_TZ = (() => {
+  try { new Intl.DateTimeFormat("en-CA", { timeZone: TZ }); return TZ; }
+  catch { return "UTC"; }
+})();
+// Wall-clock parts in the configured timezone for a given instant.
 function hktParts(now = new Date()) {
   const fmt = new Intl.DateTimeFormat("en-CA", {
-    timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit",
+    timeZone: SAFE_TZ, year: "numeric", month: "2-digit", day: "2-digit",
     hour: "2-digit", minute: "2-digit", hourCycle: "h23", weekday: "short",
   });
   const parts = Object.fromEntries(fmt.formatToParts(now).map((p) => [p.type, p.value]));
@@ -503,10 +539,49 @@ function chatProvider(env) {
     apiKey: env.CHAT_API_KEY || (provider === "openrouter" ? env.OPENROUTER_API_KEY : "") || "" };
 }
 
+function validChatBaseUrl(baseUrl) {
+  try {
+    const u = new URL(baseUrl);
+    return u.protocol === "https:" && !!u.hostname && !u.username && !u.password
+      && !u.search && !u.hash && !/[\s\\]/.test(baseUrl);
+  } catch { return false; } // also rejects out-of-range ports
+}
+// First defined var wins, even when explicitly empty: an empty legacy
+// FALLBACK_MODEL="" means "no paid fallback", never resurrect defaults.
+function modelList(env, names, defaults) {
+  for (const name of names) {
+    if (env[name] !== undefined) {
+      return String(env[name]).split(",").map((m) => m.trim()).filter(Boolean);
+    }
+  }
+  return defaults;
+}
+async function readResponseTextLimited(res, maxBytes) {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks = []; let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) { await reader.cancel().catch(() => {}); throw new Error("provider response too large"); }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total); let off = 0;
+  for (const c of chunks) { bytes.set(c, off); off += c.byteLength; }
+  return new TextDecoder().decode(bytes);
+}
+function hasReplyContent(text) {
+  // A tag-only reply ([emotion:happy] with no words) is an empty reply:
+  // routing must move to the next model instead of showing an ellipsis.
+  const stripped = String(text || "").replace(/\[(emotion|fact):[^\]]*\]/gi, "").trim();
+  return /[\p{L}\p{N}]/u.test(stripped);
+}
+
 async function callChatModel(env, model, messages, maxTokens = 500, deadline = Date.now() + 180000) {
   const { provider, baseUrl, apiKey } = chatProvider(env);
   if (!baseUrl) throw new Error("CHAT_BASE_URL not configured");
-  if (!baseUrl.startsWith("https://")) throw new Error("CHAT_BASE_URL must be https://");
+  if (!validChatBaseUrl(baseUrl)) throw new Error("CHAT_BASE_URL must be a valid https:// URL without credentials/query");
   if (!apiKey) throw new Error("CHAT_API_KEY not configured");
   const headers = { "content-type": "application/json" };
   // Most OpenAI-compatible providers use Bearer auth. A provider needing a
@@ -521,21 +596,31 @@ async function callChatModel(env, model, messages, maxTokens = 500, deadline = D
     try {
       const extra = JSON.parse(env.CHAT_EXTRA_HEADERS);
       for (const [k, v] of Object.entries(extra)) {
-        if (typeof v === "string" && !/authorization|api[-_]?key/i.test(k)) {
-          headers[k.toLowerCase()] = v;
+        const name = k.toLowerCase();
+        // Extra headers must never overwrite the configured auth header
+        // (whatever its name) or hop-by-hop / framing headers.
+        if (typeof v === "string" && name !== authHeader
+          && !["content-type", "host", "cookie", "content-length",
+               "transfer-encoding", "connection"].includes(name)
+          && !/[\u0000-\u001f\u007f]/.test(v)) {
+          headers[name] = v;
         }
       }
     } catch { /* ignore malformed extra headers */ }
   }
   const body = { model, messages, max_tokens: maxTokens, temperature: 0.75 };
   if (provider === "openrouter") body.provider = { sort: "throughput" };
-  const post = (payload) => fetch(`${baseUrl}/chat/completions`, {
-    method: "POST", headers, body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(Math.max(1000, Math.min(25000, deadline - Date.now()))),
-  });
+  const post = (payload) => {
+    const remaining = deadline - Date.now();
+    if (remaining < 1000) throw new Error("model deadline exceeded");
+    return fetch(`${baseUrl}/chat/completions`, {
+      method: "POST", headers, body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(Math.min(25000, remaining)),
+    });
+  };
   let res = await post(body);
   if (!res.ok && (res.status === 400 || res.status === 422)) {
-    const detail = await res.clone().text().catch(() => "");
+    const detail = await readResponseTextLimited(res.clone(), 65536).catch(() => "");
     if (/max_tokens|max_completion_tokens|temperature/i.test(detail)) {
       const alt = { model, messages, max_completion_tokens: maxTokens };
       if (provider === "openrouter") alt.provider = { sort: "throughput" };
@@ -543,10 +628,13 @@ async function callChatModel(env, model, messages, maxTokens = 500, deadline = D
     }
   }
   if (!res.ok) {
-    const detail = (await res.text().catch(() => "")).slice(0, 300);
+    const detail = redactSecret(
+      (await readResponseTextLimited(res, 65536).catch(() => "")).slice(0, 300), apiKey);
     throw new Error(`${provider} ${model} HTTP ${res.status}: ${detail}`);
   }
-  const data = await res.json();
+  let data;
+  try { data = JSON.parse(await readResponseTextLimited(res, 262144)); }
+  catch (e) { throw new Error(`provider response unreadable: ${e.message}`); }
   const content = data?.choices?.[0]?.message?.content;
   const text = (typeof content === "string" ? content
     : Array.isArray(content)
@@ -587,16 +675,20 @@ async function recordUsage(env, hkt, model, paid, usage) {
 async function callWithRouting(env, messages, maxTokens = 500, opts = {}) {
   const deadline = Date.now() + 180000;
   const hkt = hktParts();
-  const freeModels = String(env.PRIMARY_MODELS || env.FREE_MODELS || env.FREE_MODEL ||
-    "particle-ai/particle-1:free,openrouter/free,google/gemma-4-26b-a4b-it:free,z-ai/glm-5.3:free,nvidia/nemotron-3.5-lightning:free")
-    .split(",").map((m) => m.trim()).filter(Boolean);
-  const nsfwFreeModels = String(env.NSFW_MODELS || env.NSFW_FREE_MODELS ||
-    "nvidia/nemotron-3-ultra-550b-a55b:free,nvidia/nemotron-3.5-lightning:free,recursive/flint-v1.1:free,openrouter/free,openrouter/free")
-    .split(",").map((m) => m.trim()).filter(Boolean);
-  const paidModels = String(env.FALLBACK_MODELS !== undefined ? env.FALLBACK_MODELS :
-    [env.FALLBACK_MODEL || "cognitivecomputations/dolphin-mistral-24b-venice-edition",
-     env.FALLBACK_MODEL_2 || "thedrummer/cydonia-24b-v4.1"].join(","))
-    .split(",").map((m) => m.trim()).filter(Boolean);
+  const freeModels = modelList(env, ["PRIMARY_MODELS", "FREE_MODELS", "FREE_MODEL"],
+    ["particle-ai/particle-1:free", "openrouter/free", "google/gemma-4-26b-a4b-it:free",
+     "z-ai/glm-5.3:free", "nvidia/nemotron-3.5-lightning:free"]);
+  const nsfwFreeModels = modelList(env, ["NSFW_MODELS", "NSFW_FREE_MODELS"],
+    ["nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-lightning:free",
+     "recursive/flint-v1.1:free", "openrouter/free", "openrouter/free"]);
+  // Legacy slots: an explicitly empty slot disables that fallback model.
+  const paidModels = env.FALLBACK_MODELS !== undefined
+    ? modelList(env, ["FALLBACK_MODELS"], [])
+    : [env.FALLBACK_MODEL !== undefined ? env.FALLBACK_MODEL
+         : "cognitivecomputations/dolphin-mistral-24b-venice-edition",
+       env.FALLBACK_MODEL_2 !== undefined ? env.FALLBACK_MODEL_2
+         : "thedrummer/cydonia-24b-v4.1"]
+        .map((m) => String(m).trim()).filter(Boolean);
 
   async function tryFree(models = freeModels) {
     let lastError = null;
@@ -604,7 +696,7 @@ async function callWithRouting(env, messages, maxTokens = 500, opts = {}) {
       const started = Date.now();
       try {
         const r = await callChatModel(env, freeModel, messages, maxTokens, deadline);
-        if (r.text && !looksLikeRefusal(r.text)) {
+        if (r.text && hasReplyContent(r.text) && !looksLikeRefusal(r.text)) {
           await recordUsage(env, hkt, r.model, false, r.usage).catch(() => {});
           await logDebug(env, "info", "model.free.ok",
             `model=${r.model} ms=${Date.now() - started} chars=${r.text.length}`);
@@ -623,6 +715,7 @@ async function callWithRouting(env, messages, maxTokens = 500, opts = {}) {
   }
 
   async function tryPaid() {
+    if (!paidModels.length) throw new Error("no paid fallback configured");
     let lastError = null;
     for (const model of paidModels) {
       // Reserve the attempt atomically BEFORE calling: count check and
@@ -646,8 +739,8 @@ async function callWithRouting(env, messages, maxTokens = 500, opts = {}) {
       }
       const started = Date.now();
       try {
-        const r = await callChatModel(env, model, messages, maxTokens);
-        if (r.text && !looksLikeRefusal(r.text)) {
+        const r = await callChatModel(env, model, messages, maxTokens, deadline);
+        if (r.text && hasReplyContent(r.text) && !looksLikeRefusal(r.text)) {
           await env.DB.prepare(
             "UPDATE usage SET model=?, prompt_tokens=?, completion_tokens=? WHERE id=?",
           ).bind(String(r.model).slice(0, 128), r.usage?.prompt_tokens ?? null,
@@ -900,7 +993,48 @@ async function buildPrompt(env) {
   return [{ role: "system", content: system }, ...recent];
 }
 
+// Cross-request serialization via a settings-row claim (same pattern as
+// chat attempts): chat and import share one data lock so concurrent
+// devices cannot interleave prompt building / replies / imports, and
+// summaries take their own lock so two runs cannot duplicate work.
+// Stale claims expire; release only deletes our own claim.
+async function acquireSettingsLock(env, key, ttlSecs, waitMs) {
+  await ensureSettingsTable(env);
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const now = Math.floor(Date.now() / 1000);
+    const owner = `run:${now}:${crypto.randomUUID()}`;
+    const ins = await env.DB.prepare(
+      "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+    ).bind(key, owner).run();
+    if (ins.meta?.changes) return owner;
+    const row = await env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(key).first();
+    if (!row) continue;
+    const ts = parseInt(String(row.value || "").split(":")[1], 10) || 0;
+    if (now - ts >= ttlSecs) {
+      const upd = await env.DB.prepare(
+        "UPDATE settings SET value=? WHERE key=? AND value=?",
+      ).bind(owner, key, row.value).run();
+      if (upd.meta?.changes) return owner;
+      continue;
+    }
+    if (Date.now() >= deadline) return null;
+    await sleep(700);
+  }
+}
+async function releaseSettingsLock(env, key, owner) {
+  if (!owner) return;
+  await env.DB.prepare("DELETE FROM settings WHERE key=? AND value=?")
+    .bind(key, owner).run().catch(() => {});
+}
+
 async function maybeSummarize(env) {
+  const lockOwner = await acquireSettingsLock(env, "summary_lock", 240, 0).catch(() => null);
+  if (!lockOwner) return; // another summary is already running
+  try { await maybeSummarizeLocked(env); }
+  finally { await releaseSettingsLock(env, "summary_lock", lockOwner); }
+}
+async function maybeSummarizeLocked(env) {
   const epochAtStart = await dataEpoch(env);
   try {
     const countRow = await env.DB.prepare(
@@ -1128,8 +1262,19 @@ async function handleChat(request, env, body, ctx) {
   // so asking early can never eat the guaranteed daily/weekly deliveries
   // or force a repeat. Reserve: 3 selfies, 1 video.
   let mediaMessage = null;
-  const wantsVideo = /(自拍片|傳片|拍片|video)/i.test(text);
-  const wantsSelfie = /(自拍|傳相|影相|selfie|photo)/i.test(text);
+  // Negated requests ("唔好傳相", "don't send a photo") must not trigger
+  // on-demand media: skip keyword occurrences with a negation before them.
+  const wantsKind = (re) => {
+    const g = new RegExp(re.source, "gi"); let m;
+    while ((m = g.exec(text))) {
+      const before = text.slice(Math.max(0, m.index - 16), m.index);
+      if (/(唔好|唔要|唔使|不用|不要|別|别|無需|无需|唔准|don't|do not|no need|never|not)\s*[^，。！？,.!?]{0,8}$/i.test(before)) continue;
+      return true;
+    }
+    return false;
+  };
+  const wantsVideo = wantsKind(/(自拍片|傳片|拍片|video)/i);
+  const wantsSelfie = wantsKind(/(自拍|傳相|影相|selfie|photo)/i);
   const kind = wantsVideo ? "video" : wantsSelfie ? "selfie" : null;
   if (kind) {
    try {
@@ -1293,9 +1438,14 @@ async function handleStatus(env) {
     ).first().catch(() => null),
     chatProvider: chatProvider(env).provider,
     chatBaseUrl: chatProvider(env).baseUrl,
-    freeModel: env.PRIMARY_MODELS || env.FREE_MODELS || env.FREE_MODEL || "particle-ai/particle-1:free",
-    fallbackModel: env.FALLBACK_MODELS !== undefined ? env.FALLBACK_MODELS : env.FALLBACK_MODEL || "cognitivecomputations/dolphin-mistral-24b-venice-edition",
-    fallbackModel2: env.FALLBACK_MODEL_2 || "thedrummer/cydonia-24b-v4.1",
+    freeModel: modelList(env, ["PRIMARY_MODELS", "FREE_MODELS", "FREE_MODEL"],
+      ["particle-ai/particle-1:free"]).join(","),
+    fallbackModel: env.FALLBACK_MODELS !== undefined ? env.FALLBACK_MODELS
+      : (env.FALLBACK_MODEL !== undefined ? env.FALLBACK_MODEL
+         : "cognitivecomputations/dolphin-mistral-24b-venice-edition"),
+    fallbackModel2: env.FALLBACK_MODELS !== undefined ? ""
+      : (env.FALLBACK_MODEL_2 !== undefined ? env.FALLBACK_MODEL_2
+         : "thedrummer/cydonia-24b-v4.1"),
   });
 }
 
@@ -1330,15 +1480,19 @@ function rangeResponse(request, bytes, contentType, cacheControl) {
 }
 
 async function handleMediaGet(request, env, id) {
+  // Only media actually delivered into the conversation is fetchable:
+  // pooled (undelivered) items cannot be enumerated by id, and after
+  // /clear or wipe the reference is gone so the bytes are unreachable.
   const row = await env.DB.prepare(
-    "SELECT data, content_type FROM media_pool WHERE id=?",
+    "SELECT mp.data, mp.content_type FROM media_pool mp WHERE mp.id=? " +
+    "AND EXISTS (SELECT 1 FROM messages m WHERE m.media_id = mp.id)",
   ).bind(id).first();
   if (!row || !row.data) return err("media not found", 404);
   const bytes = typeof row.data === "string"
     ? Uint8Array.from(atob(row.data), (c) => c.charCodeAt(0))
     : row.data instanceof ArrayBuffer ? new Uint8Array(row.data) : new Uint8Array(row.data);
   return rangeResponse(request, bytes,
-    row.content_type || "application/octet-stream", "private, max-age=86400");
+    row.content_type || "application/octet-stream", "private, no-store");
 }
 
 function bytesToBase64(buffer) {
@@ -1395,28 +1549,33 @@ async function handleMediaUpload(request, env) {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   const contentHash = [...new Uint8Array(digest)]
     .map((b) => b.toString(16).padStart(2, "0")).join("");
-  const dupe = await env.DB.prepare(
-    "SELECT id FROM media_pool WHERE content_hash=?",
-  ).bind(contentHash).first();
-  if (dupe) return err("duplicate media already in pool", 409);
   // Database-growth quota: the pool target is 12 selfies + 5 videos, so
-  // a few hundred rows is already generous. This bounds damage if the
-  // upload token or a session is ever abused to fill D1.
-  const poolStats = await env.DB.prepare(
-    "SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(data)),0) AS chars FROM media_pool",
-  ).first();
-  if ((poolStats?.n || 0) >= 300 || (poolStats?.chars || 0) >= 50000000) {
-    return err("media pool quota reached", 507);
-  }
+  // a few hundred rows is already generous. Duplicate check, quota check
+  // and insert are ONE atomic statement, so concurrent uploads cannot
+  // both pass the quota or report false success for a duplicate.
   const key = `${kind}/${Date.now()}-${crypto.randomUUID()}`;
   const contentType = sniffedType;
+  const data64 = bytesToBase64(bytes);
   const inserted = await env.DB.prepare(
-    "INSERT OR IGNORE INTO media_pool (kind, r2_key, content_type, status, variety, content_hash, data) VALUES (?,?,?,'pooled',?,?,?)",
-  ).bind(kind, key, contentType, variety, contentHash, bytesToBase64(bytes)).run();
+    "INSERT INTO media_pool (kind, r2_key, content_type, status, variety, content_hash, data) " +
+    "SELECT ?,?,?,'pooled',?,?,? WHERE " +
+    "NOT EXISTS (SELECT 1 FROM media_pool WHERE content_hash=?) " +
+    "AND (SELECT COUNT(*) FROM media_pool) < 300 " +
+    "AND (SELECT COALESCE(SUM(LENGTH(data)),0) FROM media_pool) + ? <= 50000000",
+  ).bind(kind, key, contentType, variety, contentHash, data64,
+    contentHash, data64.length).run();
+  if (!inserted.meta?.changes) {
+    const dupe = await env.DB.prepare(
+      "SELECT id FROM media_pool WHERE content_hash=?",
+    ).bind(contentHash).first();
+    if (dupe) return err("duplicate media already in pool", 409);
+    return err("media pool quota reached", 507);
+  }
   await logDebug(env, "info", "media.upload", `kind=${kind} id=${inserted.meta.last_row_id} bytes=${bytes.byteLength}`);
   return json({ id: inserted.meta.last_row_id, kind, status: "pooled" }, 201);
 }
 
+const EXPORT_MAX_BYTES = 20000000; // safely below the 32MB import cap
 async function handleExport(env) {
   const totalRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first().catch(() => null);
   const [messages, facts, summaries] = await Promise.all([
@@ -1424,15 +1583,31 @@ async function handleExport(env) {
     env.DB.prepare("SELECT id, text, source, created_at FROM facts ORDER BY created_at ASC, id ASC").all(),
     env.DB.prepare("SELECT id, text, up_to_message_id, created_at FROM summaries ORDER BY created_at ASC, id ASC").all(),
   ]);
+  // Bound the export by BYTES, not just row count, so an export can
+  // always be re-imported (20000 long messages would exceed the import
+  // cap and Worker memory). Newest messages are kept; truncation is
+  // reported in the body and a header the UI can read without parsing.
+  const newestFirst = messages.results || [];
+  const kept = []; let approxBytes = 4096;
+  for (const m of newestFirst) {
+    const escapes = m.text ? (m.text.match(/[\u0000-\u001f"\\]/g) || []).length : 0;
+    approxBytes += (m.text ? m.text.length * 3 + escapes * 4 : 0) + 256;
+    if (approxBytes > EXPORT_MAX_BYTES && kept.length) break;
+    kept.push(m);
+  }
+  const truncated = (totalRow?.n ?? 0) > kept.length;
   return new Response(JSON.stringify({
     exported_at: new Date().toISOString(),
-    messages_total: totalRow?.n ?? (messages.results || []).length,
-    messages_truncated: (totalRow?.n ?? 0) > (messages.results || []).length,
-    messages: (messages.results || []).reverse(),
+    messages_total: totalRow?.n ?? kept.length,
+    messages_exported: kept.length,
+    messages_truncated: truncated,
+    media_included: false,
+    messages: kept.reverse(),
     facts: facts.results || [],
     summaries: summaries.results || [],
   }), {
     headers: {
+      "x-export-truncated": truncated ? "1" : "0",
       "content-type": "application/json; charset=utf-8",
       "content-disposition": 'attachment; filename="companion-export.json"',
       "cache-control": "no-store", "x-content-type-options": "nosniff",
@@ -1465,36 +1640,56 @@ async function handleImport(env, body) {
   if (inMessages.length > 20000 || inFacts.length > 500 || inSummaries.length > 100) {
     return err("import file too large", 413);
   }
+  // Dates: invalid or far-future timestamps are clamped to now and
+  // counted, never silently filed in 1970 or the future (which would
+  // poison history ordering and the prompt's recent window).
+  let datesAdjusted = 0;
+  const nowMs = Date.now();
   const cleanDate = (v) => {
-    if (typeof v !== "string" || v.length > 32) return null;
+    const fallback = () => {
+      datesAdjusted++;
+      return new Date(nowMs).toISOString().slice(0, 19).replace("T", " ");
+    };
+    if (typeof v !== "string" || v.length > 32) return fallback();
     const m = v.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(\.\d{1,3})?(Z|[+-]\d{2}:?\d{2})?$/);
-    if (!m) return null;
+    if (!m) return fallback();
+    if (m[8] && m[8] !== "Z") {
+      const off = m[8].replace(":", "");
+      if (Number(off.slice(1, 3)) > 14 || Number(off.slice(3, 5)) > 59) return fallback();
+    }
     const d = new Date(v.includes("T") ? v : v.replace(" ", "T") + "Z");
-    if (Number.isNaN(d.getTime())) return null;
-    // Reject rolled-over dates such as 2026-02-31.
-    const utc = [d.getUTCFullYear(), d.getUTCMonth()+1, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()];
-    const want = m.slice(1,7).map(Number);
-    if (!m[8] && utc.some((n,i)=>n!==want[i])) return null;
-    return d.toISOString().slice(0,19).replace("T"," ");
+    if (Number.isNaN(d.getTime())) return fallback();
+    const utc = [d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(),
+      d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()];
+    const want = m.slice(1, 7).map(Number);
+    if (!m[8] && utc.some((n, i) => n !== want[i])) return fallback(); // e.g. Feb 31
+    if (d.getTime() > nowMs + 86400000 || d.getTime() < Date.UTC(2000, 0, 1)) return fallback();
+    return d.toISOString().slice(0, 19).replace("T", " ");
   };
   await bumpDataEpoch(env); // in-flight chat/summary must not interleave
+  const epochAtStart = await dataEpoch(env);
+  // Every insert is epoch-guarded: a /clear or wipe during the import
+  // stops it instead of resurrecting deleted data afterwards.
+  const epochGuard = "COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key='data_epoch'),0) = ?";
   const existing = await env.DB.prepare(
     "SELECT id, role, text, emotion, client_id, created_at FROM messages",
   ).all();
   const byClient = new Map(); const byTuple = new Map(); const tupleSeen = new Map();
   for (const m of existing.results || []) {
     if (m.client_id) byClient.set(m.client_id, m.id);
-    const tk=[m.role,m.text,m.created_at].join("\u0000"); if(!byTuple.has(tk)) byTuple.set(tk,[]); byTuple.get(tk).push(m.id);
+    const tk = [m.role, m.text, m.created_at].join("\u0000");
+    if (!byTuple.has(tk)) byTuple.set(tk, []);
+    byTuple.get(tk).push(m.id);
   }
   const idMap = new Map(); const aliasMap = new Map();
-  const toInsert = []; let skippedMessages = 0;
-  let msgIndex = 0;
-  for (const m of inMessages) { msgIndex++;
+  const toInsert = []; let skippedMessages = 0; let mediaReferencesDropped = 0;
+  for (const m of inMessages) {
     if (!m || typeof m !== "object" || !["user", "assistant"].includes(m.role)
       || typeof m.text !== "string" || m.text.length > 8000) { skippedMessages++; continue; }
+    if (m.media_id != null || m.delivery_id != null) mediaReferencesDropped++;
     const clientId = (typeof m.client_id === "string" && m.client_id
       && m.client_id.length <= 128) ? m.client_id : null;
-    const createdAt = cleanDate(m.created_at) || new Date(Date.UTC(1970,0,1,0,0,msgIndex)).toISOString().slice(0,19).replace("T"," ");
+    const createdAt = cleanDate(m.created_at);
     const tupleKey = [m.role, m.text, createdAt].join("\u0000");
     const occurrence = (tupleSeen.get(tupleKey) || 0) + 1; tupleSeen.set(tupleKey, occurrence);
     const existingTupleIds = byTuple.get(tupleKey) || [];
@@ -1512,18 +1707,21 @@ async function handleImport(env, body) {
       emotion: (typeof m.emotion === "string" && m.emotion.length <= 32) ? m.emotion : null,
       clientId, createdAt,
     });
-    // Guard against duplicates inside the file itself.
     const pending = { pendingOldId: Number.isInteger(m.id) ? m.id : null };
     if (clientId) byClient.set(clientId, pending);
-    /* occurrence counting above handles in-file duplicates */
   }
   let importedMessages = 0;
+  const partial = () => json({
+    ok: false, error: "conversation was cleared during import; import stopped",
+    importedMessages, skippedMessages, mediaReferencesDropped, datesAdjusted,
+  }, 409);
   for (let i = 0; i < toInsert.length; i += 100) {
+    if (await dataEpoch(env) !== epochAtStart) return partial();
     const chunk = toInsert.slice(i, i + 100);
     const results = await env.DB.batch(chunk.map((m) => env.DB.prepare(
       "INSERT OR IGNORE INTO messages (role, text, media_id, delivery_id, emotion, client_id, created_at) " +
-      "VALUES (?,?,NULL,NULL,?,?,COALESCE(?,datetime('now')))",
-    ).bind(m.role, m.text, m.emotion, m.clientId, m.createdAt)));
+      `SELECT ?,?,NULL,NULL,?,?,? WHERE ${epochGuard}`,
+    ).bind(m.role, m.text, m.emotion, m.clientId, m.createdAt, epochAtStart)));
     chunk.forEach((m, j) => {
       const newId = results[j]?.meta?.last_row_id;
       if (results[j]?.meta?.changes) {
@@ -1532,22 +1730,31 @@ async function handleImport(env, body) {
       } else skippedMessages++;
     });
   }
+  if (await dataEpoch(env) !== epochAtStart) return partial();
   const existingFacts = await env.DB.prepare("SELECT text FROM facts").all();
-  const factTexts = new Set((existingFacts.results || []).map((f) => f.text));
-  let factCount = (existingFacts.results || []).length; let importedFacts = 0; let skippedFacts = 0;
+  // Dedupe on normalised text so whitespace/case variants of the same
+  // fact do not pile up; truncation to the 500-char cap is counted.
+  const factKey = (s) => sanitizeMemoryText(s, 500).toLowerCase();
+  const factKeys = new Set((existingFacts.results || []).map((f) => factKey(f.text)));
+  let factCount = (existingFacts.results || []).length;
+  let importedFacts = 0; let skippedFacts = 0; let factsTruncated = 0;
   const factInserts = [];
   for (const f of inFacts) {
-    const text = (f && typeof f.text === "string")
-      ? f.text.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 500) : "";
-    if (!text || factTexts.has(text) || factCount >= 500) { skippedFacts++; continue; }
-    factTexts.add(text); factCount++;
+    const raw = (f && typeof f.text === "string")
+      ? f.text.replace(/[\u0000-\u001f\u007f]/g, " ").trim() : "";
+    const text = sanitizeMemoryText(raw, 500);
+    if (raw.length > 500) factsTruncated++;
+    if (!text || factKeys.has(factKey(text)) || factCount >= 500) { skippedFacts++; continue; }
+    factKeys.add(factKey(text)); factCount++;
     factInserts.push(env.DB.prepare(
-      "INSERT INTO facts (text, source, created_at) VALUES (?,?,COALESCE(?,datetime('now')))",
-    ).bind(text, f.source === "auto" ? "auto" : "manual", cleanDate(f.created_at)));
+      `INSERT INTO facts (text, source, created_at) SELECT ?,?,? WHERE ${epochGuard}`,
+    ).bind(text, f.source === "auto" ? "auto" : "manual",
+      cleanDate(f.created_at), epochAtStart));
   }
   for (let i = 0; i < factInserts.length; i += 100) {
-    await env.DB.batch(factInserts.slice(i, i + 100));
-    importedFacts += Math.min(100, factInserts.length - i);
+    if (await dataEpoch(env) !== epochAtStart) return partial();
+    const results = await env.DB.batch(factInserts.slice(i, i + 100));
+    importedFacts += results.filter((r) => r.meta?.changes).length;
   }
   let importedSummaries = 0; let skippedSummaries = 0;
   const summaryCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM summaries").first();
@@ -1558,12 +1765,16 @@ async function handleImport(env, body) {
         skippedSummaries++; continue;
       }
       inserts.push(env.DB.prepare(
-        "INSERT INTO summaries (text, up_to_message_id, created_at) VALUES (?,?,COALESCE(?,datetime('now')))",
-      ).bind(s.text, idMap.get(s.up_to_message_id) ?? idMap.get(aliasMap.get(s.up_to_message_id)) ?? null, cleanDate(s.created_at)));
+        `INSERT INTO summaries (text, up_to_message_id, created_at) SELECT ?,?,? WHERE ${epochGuard}`,
+      ).bind(sanitizeMemoryText(s.text, 4000),
+        idMap.get(s.up_to_message_id) ?? idMap.get(aliasMap.get(s.up_to_message_id)) ?? null,
+        cleanDate(s.created_at), epochAtStart));
     }
     if (inserts.length) {
-      await env.DB.batch(inserts);
-      importedSummaries = inserts.length;
+      if (await dataEpoch(env) !== epochAtStart) return partial();
+      const results = await env.DB.batch(inserts);
+      importedSummaries = results.filter((r) => r.meta?.changes).length;
+      skippedSummaries += inserts.length - importedSummaries;
     }
   } else skippedSummaries = inSummaries.length;
   await logDebug(env, "info", "data.import",
@@ -1571,6 +1782,13 @@ async function handleImport(env, body) {
   return json({
     ok: true, importedMessages, skippedMessages,
     importedFacts, skippedFacts, importedSummaries, skippedSummaries,
+    mediaReferencesDropped, factsTruncated, datesAdjusted,
+    warnings: [
+      ...(skippedSummaries ? ["summaries skipped: existing summary kept"] : []),
+      ...(mediaReferencesDropped ? ["media files are not in the export; media references were dropped"] : []),
+      ...(factsTruncated ? ["some facts were truncated to 500 characters"] : []),
+      ...(datesAdjusted ? ["some invalid/future dates were set to the import time"] : []),
+    ],
   });
 }
 
@@ -1767,11 +1985,16 @@ async function handleApi(request, env, url, ctx) {
         : assetPath.endsWith(".png") ? "image/png"
         : assetPath.endsWith(".jpg") ? "image/jpeg" : "video/mp4";
       if (tmpSniffed !== tmpExpected) return err("asset content does not match extension", 415);
-      await env.DB.batch([
-        env.DB.prepare("DELETE FROM assets WHERE path=?").bind(assetPath),
+      // Guard the delete on the temp still existing, so a concurrent
+      // cleanup cannot delete the good target and rename nothing over it.
+      const renamed = await env.DB.batch([
+        env.DB.prepare(
+          "DELETE FROM assets WHERE path=? AND EXISTS (SELECT 1 FROM assets WHERE path=?)",
+        ).bind(assetPath, from),
         env.DB.prepare("UPDATE assets SET path=?, content_type=? WHERE path=?")
           .bind(assetPath, tmpExpected, from),
       ]);
+      if (!renamed[1].meta?.changes) return err("temp asset not found", 404);
       return json({ ok: true, path: assetPath, renamed: true });
     }
     // Media assets only: executable/archive uploads (.js/.gz) are no
@@ -1804,20 +2027,25 @@ async function handleApi(request, env, url, ctx) {
     // Bound total size per asset and total asset count (DB-growth DoS).
     const resultingChars = body?.append ? (existing?.chars || 0) + data.length : data.length;
     if (resultingChars > 1000000) return err("asset too large", 413);
-    if (!existing) {
-      const assetCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM assets").first();
-      if ((assetCount?.n || 0) >= 1500) return err("asset quota reached", 507);
-    }
+    // Temp paths get headroom above the 1500 cap so an existing asset
+    // can still be atomically overwritten when the table is at quota
+    // (temp insert + rename is net-zero rows).
+    const assetLimit = assetPath.includes(".tmp-") ? 1510 : 1500;
     const ctype = expected;
-    if (body?.append) {
+    if (body?.append && existing) {
       await env.DB.prepare(
-        "INSERT INTO assets (path, content_type, data) VALUES (?,?,?) " +
-        "ON CONFLICT(path) DO UPDATE SET data = data || excluded.data, content_type = excluded.content_type",
-      ).bind(assetPath, ctype, data).run();
-    } else {
+        "UPDATE assets SET data = data || ?, content_type = ? WHERE path = ?",
+      ).bind(data, ctype, assetPath).run();
+    } else if (existing) {
       await env.DB.prepare(
         "INSERT OR REPLACE INTO assets (path, content_type, data) VALUES (?,?,?)",
       ).bind(assetPath, ctype, data).run();
+    } else {
+      const ins = await env.DB.prepare(
+        "INSERT INTO assets (path, content_type, data) SELECT ?,?,? " +
+        "WHERE (SELECT COUNT(*) FROM assets) < ?",
+      ).bind(assetPath, ctype, data, assetLimit).run();
+      if (!ins.meta?.changes) return err("asset quota reached", 507);
     }
     return json({ ok: true, path: assetPath, bytes: data.length });
   }
@@ -1830,7 +2058,7 @@ async function handleApi(request, env, url, ctx) {
   if (method !== "GET" && method !== "DELETE") {
     if (!hasJsonContentType(request)) return err("json required", 415);
     const parsed = await readJsonLimited(request,
-      path === "/api/chat" ? 16384 : path === "/api/import" ? 67108864 : 2048);
+      path === "/api/chat" ? 16384 : path === "/api/import" ? 33554432 : 2048);
     if (parsed.error) return err(parsed.error, parsed.status);
     jsonBody = parsed.value;
   }
@@ -1842,7 +2070,14 @@ async function handleApi(request, env, url, ctx) {
     });
   }
   if (path === "/api/history" && method === "GET") return handleHistory(request, env);
-  if (path === "/api/chat" && method === "POST") return handleChat(request, env, jsonBody, ctx);
+  if (path === "/api/chat" && method === "POST") {
+    // Serialize chat across devices: a second chat waits for the first
+    // reply instead of building its prompt from a half-finished turn.
+    const lockOwner = await acquireSettingsLock(env, "data_lock", 300, 120000);
+    if (!lockOwner) return err("another message is still being answered, retry shortly", 409);
+    try { return await handleChat(request, env, jsonBody, ctx); }
+    finally { await releaseSettingsLock(env, "data_lock", lockOwner); }
+  }
   if (path === "/api/status" && method === "GET") return handleStatus(env);
   if (path === "/api/debug-log" && method === "GET") return handleDebugLog(request, env);
   if (path === "/api/seen" && method === "POST") {
@@ -1860,7 +2095,14 @@ async function handleApi(request, env, url, ctx) {
     return json({ ok: true });
   }
   if (path === "/api/export" && method === "GET") return handleExport(env);
-  if (path === "/api/import" && method === "POST") return handleImport(env, jsonBody);
+  if (path === "/api/import" && method === "POST") {
+    // One import at a time, and never concurrent with a chat: duplicate
+    // imports racing each other would defeat the dedupe snapshot.
+    const lockOwner = await acquireSettingsLock(env, "data_lock", 600, 0);
+    if (!lockOwner) return err("another import or chat is in progress, retry shortly", 409);
+    try { return await handleImport(env, jsonBody); }
+    finally { await releaseSettingsLock(env, "data_lock", lockOwner); }
+  }
   if (path === "/api/clear-chat" && method === "POST") return handleClearChat(env);
   if (path === "/api/wipe" && method === "POST") return handleWipe(request, env, jsonBody);
 
@@ -1873,11 +2115,11 @@ async function handleApi(request, env, url, ctx) {
   if (path === "/api/facts" && method === "POST") {
     const text = typeof jsonBody?.text === "string" ? sanitizeMemoryText(jsonBody.text) : "";
     if (!text) return err("text required");
-    const factCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM facts").first();
-    if ((factCount?.n || 0) >= 500) return err("facts quota reached", 507);
     const inserted = await env.DB.prepare(
-      "INSERT INTO facts (text, source) VALUES (?,'manual')",
+      "INSERT INTO facts (text, source) SELECT ?,'manual' " +
+      "WHERE (SELECT COUNT(*) FROM facts) < 500",
     ).bind(text).run();
+    if (!inserted.meta?.changes) return err("facts quota reached", 507);
     return json({ id: inserted.meta.last_row_id, text, source: "manual" }, 201);
   }
   const factDelete = path.match(/^\/api\/facts\/(\d+)$/);
@@ -1897,7 +2139,18 @@ export default {
     if (/%2f|%5c|\\/i.test(url.pathname)) {
       return json({ error: "bad path" }, 400);
     }
-    if (isSfw(env) && url.pathname.startsWith("/assets/sex/")) {
+    // Path normalization guard: encoded dots, dot segments, duplicate
+    // slashes and case variants must not slip past the SFW sex-asset
+    // block or the protected-asset check into a normalizing backend.
+    let decodedPath = url.pathname;
+    try { decodedPath = decodeURIComponent(url.pathname); } catch {
+      return json({ error: "bad path" }, 400);
+    }
+    if (decodedPath.includes("//") || /(^|\/)\.\.?($|\/)/.test(decodedPath)
+      || decodedPath.includes("\\")) {
+      return json({ error: "bad path" }, 400);
+    }
+    if (isSfw(env) && decodedPath.toLowerCase().startsWith("/assets/sex/")) {
       return json({ error: "not found" }, 404);
     }
     if (url.pathname.startsWith("/api/")) {
@@ -1929,7 +2182,9 @@ export default {
         return new Response(Uint8Array.from(atob(seeded.data), (c) => c.charCodeAt(0)), {
           headers: {
             "content-type": seeded.content_type,
-            "cache-control": isProtectedAsset ? "private, max-age=86400" : "public, max-age=86400",
+            // Protected assets are never HTTP-cached: after logout a
+            // shared browser must not replay them from cache.
+            "cache-control": isProtectedAsset ? "private, no-store" : "public, max-age=86400",
             "x-content-type-options": "nosniff",
             "referrer-policy": "no-referrer",
           },
@@ -1943,6 +2198,13 @@ export default {
       // after deploy; fall through to the D1 lookup below on a static 404
       // so both manual-install routes work.
       if (staticRes.status !== 404 || !url.pathname.startsWith("/assets/")) {
+        if (isProtectedAsset && staticRes.ok) {
+          const headers = new Headers(staticRes.headers);
+          headers.set("cache-control", "private, no-store");
+          headers.set("x-content-type-options", "nosniff");
+          headers.set("referrer-policy", "no-referrer");
+          return new Response(staticRes.body, { status: staticRes.status, headers });
+        }
         if (url.pathname === "/" || url.pathname.endsWith(".html")) {
           const headers = new Headers(staticRes.headers);
           headers.set("content-security-policy", PAGE_CSP);
@@ -1974,7 +2236,7 @@ export default {
           for (const a of parts) { buf.set(a, off); off += a.length; }
         }
       }
-      if (buf) return rangeResponse(request, buf, "video/mp4", "private, max-age=86400");
+      if (buf) return rangeResponse(request, buf, "video/mp4", "private, no-store");
     }
     if (!file) {
       const row = await env.DB.prepare("SELECT content_type, data FROM assets WHERE path = ?")
@@ -1985,7 +2247,7 @@ export default {
             "content-type": row.content_type,
             "cache-control": /\.(html|js|css)$/.test(url.pathname) || url.pathname === "/"
               ? "no-cache"
-              : isProtectedAsset ? "private, max-age=86400" : "public, max-age=86400",
+              : isProtectedAsset ? "private, no-store" : "public, max-age=86400",
             "x-content-type-options": "nosniff",
             "referrer-policy": "no-referrer",
             ...(url.pathname === "/" || url.pathname.endsWith(".html")

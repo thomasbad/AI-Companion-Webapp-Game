@@ -55,6 +55,12 @@ mode examples of what the app looks like on your phone:
   deduplicates, so re-importing the same file is a no-op), wipe your
   data, bounded backend debug log
   (300 rows max, never logs chat text or secrets).
+  Changing the PIN revokes all sessions; PIN guessing is throttled per-IP
+  plus a global lock bucket (an attacker can temporarily lock PIN login
+  for everyone — a deliberate tradeoff for short PINs; signed-in devices
+  are unaffected). Exports are size-bounded so they can always be
+  re-imported, and never include media files; only import backups you
+  trust, because imported facts/summaries enter the companion's prompt.
 - Cost: Cloudflare Workers + D1 free tier (US$0 at personal scale);
   chat via OpenRouter free models first with optional capped paid
   fallback — or connect another OpenAI-compatible provider instead

@@ -74,10 +74,10 @@ Fill it in with a text editor. Important fields:
 | `outfits` | `["master"]` plus each extra outfit's slug (lowercase letters, digits, hyphens), e.g. `["master","outfit-01-maid"]`. **The first entry must be `master`** |
 | `asset_plan` | `{"expressions_and_poses": true/false, "extra_outfits": count}` |
 | `bust_jiggle_enabled` / `bust_centers` | Bust-jiggle switch and calibrated centers (section 6.5); use `false` and `{}` when off |
-| `sex_mode_enabled` / `toy_buttons_enabled` | Secret Lover mode only; forced off in Emotional Support mode |
+| `sex_mode_enabled` / `toy_buttons_enabled` | Secret Lover mode only, both opt-in (omitted/`false` = off); forced off in Emotional Support mode |
 | `sex_labels` | Display names for the 22 sex modes in the recall gallery (slugs in section 6.4); `null` if unused |
 | `toy_actions` | Right-side toy buttons (egg/wand/whip/mouth/finger); each value is `{"emotion":"teasing","impulse":1,"vibrate":[30],"lines":["...","...","..."]}`; `null` if unused |
-| `daily_selfie_enabled` / `weekly_video_enabled` / `outfit_rotation_enabled` / `sfw_paid_fallback` | JSON booleans (`true`/`false`, not strings): daily selfie delivery, weekly video delivery, daily outfit rotation, and whether Emotional Support mode may use the paid fallback |
+| `daily_selfie_enabled` / `weekly_video_enabled` / `outfit_rotation_enabled` / `sfw_paid_fallback` | JSON booleans (`true`/`false`, not strings): daily selfie delivery, weekly video delivery, daily outfit rotation (defaults: selfie/video/rotation on, paid fallback off when omitted). Turning delivery off does not disable on-demand media requests in chat |
 | `summary_prompt` / `memory_heading` / `summary_heading` / `old_summary_label` / `recent_label` / `user_label` / `key_limit_error` / `paid_cap_error` | Optional localisation strings for summaries, memory headings and paid-fallback errors; set them in your dialogue language (English defaults otherwise) |
 | `timezone` / `selfie_time` / `video_days` | Time zone, selfie delivery time (e.g. `22:00`), video delivery weekdays (e.g. `"3,6"` = Wednesday, Saturday) |
 | `worker_name` / `database_name` / `database_id` | Worker and D1 names; fill in `database_id` after creating D1 in section 4 |
@@ -400,7 +400,7 @@ When stock runs out, no fake media is sent — top the pool up regularly.
 | Explicit dialogue is refused | Provider/model terms; put a model that allows adult content first in `nsfw_models` |
 | Blinking shifts the face | Every variant uses its own closed-eye version; calibrate `BLINK_EYE_DATA` if needed |
 | Bust jiggle in the wrong place | Recalibrate `bust_centers` per image (section 6.5); do not just raise the amplitude |
-| PIN locked out | Wait for the countdown (repeated failures lengthen it); already-signed-in devices are unaffected |
+| PIN locked out | Wait for the countdown (repeated failures lengthen it); already-signed-in devices are unaffected. Note the tradeoff: besides per-IP limits there is a global lock bucket, so an attacker guessing from many IPs can temporarily lock everyone (including you) out of PIN login — this is deliberate, because a short PIN has too few combinations to rely on per-IP limits alone. Changing `APP_PIN` (wrangler secret put) immediately revokes all existing sessions on every device |
 | Selfie / video not delivered | Media-pool stock, delivery time/weekdays, time-zone setting |
 
 ## 9. Updating to a new version later
