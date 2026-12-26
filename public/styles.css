@@ -128,14 +128,14 @@ input:focus, textarea:focus { border-color: var(--pink); }
 /* ---------- dialogue box ---------- */
 .dialogue { position: absolute; left: .8rem; right: .8rem; z-index: 11;
   bottom: calc(5.4rem + env(safe-area-inset-bottom));
-  background: rgba(26,11,24,.58); border: 1px solid rgba(255,126,182,.42);
-  border-radius: 20px; padding: 1.05rem 1.05rem .85rem;
+  background: linear-gradient(135deg, rgba(43,18,36,.78), rgba(24,9,22,.72)); border: 1px solid rgba(255,126,182,.55);
+  border-radius: 28px; padding: 1.15rem 1.15rem .95rem;
   backdrop-filter: blur(14px) saturate(1.2); -webkit-backdrop-filter: blur(14px) saturate(1.2);
-  box-shadow: 0 14px 44px rgba(0,0,0,.5); min-height: 5.2rem; cursor: pointer; }
-.dialogue-name { position: absolute; top: -.72rem; left: 1rem; background: linear-gradient(135deg, var(--pink), var(--pink-deep));
-  color: #fff; font-size: .82rem; font-weight: 700; letter-spacing: .3em; padding: .22rem .85rem .22rem 1.05rem; border-radius: 999px;
+  box-shadow: 0 16px 48px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,190,220,.12); min-height: 5.6rem; cursor: pointer; }
+.dialogue-name { position: absolute; top: -.78rem; left: 1.15rem; background: linear-gradient(135deg, var(--pink), var(--pink-deep));
+  color: #fff; font-size: .88rem; font-weight: 700; letter-spacing: .28em; padding: .3rem 1rem .3rem 1.2rem; border-radius: 999px;
   box-shadow: 0 4px 16px rgba(225,75,138,.55); }
-.dialogue-text { line-height: 1.65; font-size: 1.02rem; white-space: pre-wrap; word-break: break-word; max-height: 26dvh; overflow-y: auto; }
+.dialogue-text { line-height: 1.62; font-size: 1.08rem; white-space: pre-wrap; word-break: break-word; max-height: 26dvh; overflow-y: auto; }
 .typing { display: flex; gap: .28rem; padding-top: .35rem; }
 .typing span { width: 8px; height: 8px; border-radius: 50%; background: var(--pink); animation: blink-dot 1.1s infinite; }
 .typing span:nth-child(2) { animation-delay: .18s; } .typing span:nth-child(3) { animation-delay: .36s; }
@@ -194,12 +194,12 @@ input:focus, textarea:focus { border-color: var(--pink); }
 /* ---------- composer ---------- */
 .composer { position: absolute; left: 0; right: 0; bottom: 0; z-index: 12; display: flex; gap: .6rem; align-items: flex-end;
   padding: .65rem .85rem calc(.65rem + env(safe-area-inset-bottom)); }
-.composer textarea { flex: 1; resize: none; max-height: 7rem; border-radius: 22px; }
+.composer textarea { flex: 1; resize: none; max-height: 7rem; border-radius: 999px; padding: .78rem 3.9rem .78rem 1.15rem; background: linear-gradient(135deg, rgba(43,18,36,.78), rgba(24,9,22,.74)); border-color: rgba(255,126,182,.5); box-shadow: 0 10px 30px rgba(0,0,0,.42), inset 0 1px 0 rgba(255,190,220,.10); }
 .composer .primary { min-width: 76px; }
 
 /* v88 magic wand: continue without typing */
-.wand-btn { flex: 0 0 46px; width: 46px; height: 46px; min-height: 46px; padding: 0; display: grid; place-items: center; color: #ffd7ea; background: rgba(64,28,54,.72); border: 1px solid rgba(255,126,182,.55); box-shadow: 0 0 14px rgba(255,105,180,.28); backdrop-filter: blur(8px); }
-.wand-btn svg { width: 25px; height: 25px; }
+.wand-btn { position: relative; z-index: 2; flex: 0 0 46px; width: 46px; height: 46px; min-height: 46px; margin-left: -3.55rem; margin-right: .15rem; padding: 0; display: grid; place-items: center; border-radius: 50%; color: #ff9fc7; background: radial-gradient(circle at 35% 30%, rgba(112,42,82,.92), rgba(35,13,31,.94) 68%); border: 1.5px solid rgba(255,126,182,.78); box-shadow: 0 0 0 1px rgba(255,190,220,.12), 0 0 18px rgba(255,105,180,.42), inset 0 0 14px rgba(255,105,180,.20); backdrop-filter: blur(8px); }
+.wand-btn svg { width: 27px; height: 27px; filter: drop-shadow(0 0 5px rgba(255,126,182,.95)); }
 .wand-btn:active { transform: scale(.94); }
 .wand-btn:disabled { opacity: .45; }
 .wand-btn.casting svg { animation: wand-cast .8s ease-in-out infinite alternate; }
