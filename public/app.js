@@ -671,7 +671,7 @@ function setLastUserLine(text) {
 /* v50 換衣 button: instant random different outfit, same emotion held. */
 let outfitChanging = false;
 async function changeOutfit() {
-  if (outfitChanging) return;
+  if (outfitChanging || OUTFIT_NAMES.length < 2) return;
   outfitChanging = true;
   const btn = $("outfit-btn"); if (btn) btn.disabled = true;
   let next = currentOutfit;

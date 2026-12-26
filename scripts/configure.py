@@ -4,7 +4,7 @@
    python3 scripts/configure.py
 Re-running with a changed name/language is not supported; start from a fresh
 unzip instead. No secrets belong in config.json."""
-import json, re, sys
+import html, json, re, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,13 +29,29 @@ chat_base_url = str(cfg.get("chat_base_url") or
                     ("https://openrouter.ai/api/v1" if chat_provider == "openrouter" else "")).rstrip("/")
 assert chat_base_url.startswith("https://"), \
     "chat_base_url must be an https:// OpenAI-compatible base URL (no trailing /chat/completions)"
-primary_models = cfg.get("primary_models") or cfg.get("free_models") or \
+_primary_cfg = cfg.get("primary_models") or cfg.get("free_models")
+if chat_provider == "openai-compatible":
+    assert _primary_cfg and str(_primary_cfg).strip(), \
+        "primary_models required for openai-compatible provider (OpenRouter defaults do not apply)"
+primary_models = _primary_cfg or \
     "particle-ai/particle-1:free,openrouter/free,google/gemma-4-26b-a4b-it:free,z-ai/glm-5.3:free,nvidia/nemotron-3.5-lightning:free"
 nsfw_models = cfg.get("nsfw_models") or cfg.get("nsfw_free_models") or primary_models
-fallback_models = cfg.get("fallback_models") or ",".join(filter(None, [
-    cfg.get("fallback_model", "cognitivecomputations/dolphin-mistral-24b-venice-edition"),
-    cfg.get("fallback_model_2", "thedrummer/cydonia-24b-v4.1")]))
+if cfg.get("fallback_models") is not None:
+    fallback_models = str(cfg["fallback_models"])  # explicit "" = no paid fallback
+elif chat_provider == "openai-compatible":
+    fallback_models = ",".join(filter(None, [cfg.get("fallback_model"), cfg.get("fallback_model_2")]))
+else:
+    fallback_models = ",".join(filter(None, [
+        cfg.get("fallback_model", "cognitivecomputations/dolphin-mistral-24b-venice-edition"),
+        cfg.get("fallback_model_2", "thedrummer/cydonia-24b-v4.1")]))
 assert primary_models.strip(), "primary_models must list at least one model"
+if chat_provider == "openai-compatible":
+    _or_defaults = ("cognitivecomputations/dolphin-mistral-24b-venice-edition", "thedrummer/cydonia-24b-v4.1")
+    for _label, _models in (("primary_models", primary_models), ("nsfw_models", nsfw_models),
+                            ("fallback_models", fallback_models)):
+        assert ":free" not in _models and "openrouter/" not in _models and \
+            not any(d in _models for d in _or_defaults), \
+            f"{_label} still contains OpenRouter model ids; set models for your provider (or fallback_models to \"\" for none)"
 chat_extra_headers = cfg.get("chat_extra_headers") or {}
 assert isinstance(chat_extra_headers, dict), "chat_extra_headers must be an object"
 
@@ -82,13 +98,17 @@ pin_text = {**PIN_DEFAULTS, **(cfg.get("pin_text") or {})}
 _lang = str(cfg.get("dialogue_language", "")).lower()
 if not cfg.get("pin_text") and not any(k in _lang for k in ("cantonese", "粵", "廣東", "广东")):
     raise SystemExit("pin_text missing: translate the PIN page into the user's language system first (AGENT-INSTALL.md Step 3)")
-def pin_replace(t):
-    return (t.replace("__PIN_PROMPT__", pin_text["prompt"])
-             .replace("__PIN_BUTTON__", pin_text["button"])
-             .replace("__PIN_WRONG__", pin_text["wrong"])
-             .replace("__PIN_LOCK_MINUTES__", pin_text["lock_minutes"])
-             .replace("__PIN_LOCK_SECONDS__", pin_text["lock_seconds"])
-             .replace("__LANG_TAG__", cfg.get("lang_tag", "en")))
+def pin_replace(t, js_strings=False):
+    # app.js placeholders sit inside double-quoted JS strings: escape them.
+    # index.html placeholders are HTML text / attribute: HTML-escape them.
+    esc = (lambda v: json.dumps(str(v), ensure_ascii=False)[1:-1]) if js_strings \
+        else (lambda v: html.escape(str(v), quote=True))
+    return (t.replace("__PIN_PROMPT__", esc(pin_text["prompt"]))
+             .replace("__PIN_BUTTON__", esc(pin_text["button"]))
+             .replace("__PIN_WRONG__", esc(pin_text["wrong"]))
+             .replace("__PIN_LOCK_MINUTES__", esc(pin_text["lock_minutes"]))
+             .replace("__PIN_LOCK_SECONDS__", esc(pin_text["lock_seconds"]))
+             .replace("__LANG_TAG__", html.escape(str(cfg.get("lang_tag", "en")), quote=True)))
 
 # ---- src/character.js : generated from config (agent writes the prompt in
 # the user's dialogue language; see AGENT-INSTALL.md step 3)
@@ -141,27 +161,27 @@ patch("src/index.js", fix_index)
 # ---- public/app.js
 def fix_app(t):
     t = re.sub(r"const OUTFIT_NAMES = \[.*?\];",
-               f"const OUTFIT_NAMES = {js(outfits)};", t, flags=re.S)
+               lambda _: f"const OUTFIT_NAMES = {js(outfits)};", t, flags=re.S)
     # blink tables: one default row per outfit (agent calibrates, step 6)
     cal_row = ",".join(["225,-10,2,0"] * 13)
     eye_row = ",".join(["4510,1670,400"] * 13)
     t = re.sub(r'const BLINK_CAL_DATA =\n(?:".*?"\+?\n?)+;',
-               f'const BLINK_CAL_DATA = {js(";".join([cal_row]*len(outfits)))};', t)
+               lambda _: f'const BLINK_CAL_DATA = {js(";".join([cal_row]*len(outfits)))};', t)
     t = re.sub(r'const BLINK_EYE_DATA =\n(?:".*?"\+?\n?)+;',
-               f'const BLINK_EYE_DATA = {js(";".join([eye_row]*len(outfits)))};', t)
+               lambda _: f'const BLINK_EYE_DATA = {js(";".join([eye_row]*len(outfits)))};', t)
     t = t
     t = t
     t = t
     t = t
     t = re.sub(r"const TAP_LINES = \[.*?\];",
-               f"const TAP_LINES = {js(cfg['tap_lines'])};", t, flags=re.S)
+               lambda _: f"const TAP_LINES = {js(cfg['tap_lines'])};", t, flags=re.S)
     t = re.sub(r"const ZONE_LINES = \{.*?\};",
-               f"const ZONE_LINES = {js(cfg['zone_lines'])};", t, flags=re.S)
+               lambda _: f"const ZONE_LINES = {js(cfg['zone_lines'])};", t, flags=re.S)
     t = re.sub(r"const IDLE_LINES = \[.*?\];",
-               f"const IDLE_LINES = {js(cfg['idle_lines'])};", t, flags=re.S)
+               lambda _: f"const IDLE_LINES = {js(cfg['idle_lines'])};", t, flags=re.S)
     if cfg.get("emotion_labels"):
         t = re.sub(r"const EMOTION_LABELS = \{.*?\};",
-                   f"const EMOTION_LABELS = {js(cfg['emotion_labels'])};", t, flags=re.S)
+                   lambda _: f"const EMOTION_LABELS = {js(cfg['emotion_labels'])};", t, flags=re.S)
     if mode == "sfw" or not cfg.get("toy_buttons_enabled", True):
         i = t.index("const TOY_ACTIONS"); j = t.index("{", i); depth = 0; k = j
         while True:
@@ -188,7 +208,7 @@ def fix_app(t):
         for key, vals in centers.items():
             assert isinstance(vals, list) and len(vals) == 4 and all(isinstance(v,(int,float)) and 0 <= v <= 1 for v in vals), f"bad bust center {key}: {vals}"
         t = t.replace("const BUST_JIGGLE_ENABLED = false;", "const BUST_JIGGLE_ENABLED = true;")
-        t = re.sub(r"const BUST_CENTERS = \{.*?\};", f"const BUST_CENTERS = {js(centers)};", t, flags=re.S)
+        t = re.sub(r"const BUST_CENTERS = \{.*?\};", lambda _: f"const BUST_CENTERS = {js(centers)};", t, flags=re.S)
     if mode == "sfw":
         t = t.replace("const ADULT_MODE = true;", "const ADULT_MODE = false;")
     if not cfg.get("sex_mode_enabled"):
@@ -196,11 +216,11 @@ def fix_app(t):
         t = re.sub(r"const SEX_LABELS=\{.*?\};", "const SEX_LABELS={};", t, flags=re.S)
     elif cfg.get("sex_labels"):
         t = re.sub(r"const SEX_LABELS=\{.*?\};",
-                   f"const SEX_LABELS={js(cfg['sex_labels'])};", t, flags=re.S)
+                   lambda _: f"const SEX_LABELS={js(cfg['sex_labels'])};", t, flags=re.S)
     t = t.replace("__COMPANION_NAME__", name).replace("__APP_NAME__", app_name)
     for src, dst in (cfg.get("ui_translations") or {}).items():
         t = t.replace(src, dst)
-    return pin_replace(t)
+    return pin_replace(t, js_strings=True)
 patch("public/app.js", fix_app)
 
 # ---- public/index.html / sw.js
@@ -216,6 +236,8 @@ def fix_html(t):
         t = t.replace('id="sex-chat-toggle"', 'id="sex-chat-toggle" style="display:none"')
     if not cfg.get("toy_buttons_enabled", True):
         t = t.replace('id="toy-bar"', 'id="toy-bar" style="display:none"')
+    if len(outfits) < 2:
+        t = t.replace('id="outfit-btn"', 'id="outfit-btn" style="display:none"')
     for src, dst in (cfg.get("ui_translations") or {}).items():
         t = t.replace(src, dst)
     return pin_replace(t)

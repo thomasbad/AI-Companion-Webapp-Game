@@ -534,7 +534,7 @@ async function callWithRouting(env, messages, maxTokens = 500, opts = {}) {
   const nsfwFreeModels = String(env.NSFW_MODELS || env.NSFW_FREE_MODELS ||
     "nvidia/nemotron-3-ultra-550b-a55b:free,nvidia/nemotron-3.5-lightning:free,recursive/flint-v1.1:free,openrouter/free,openrouter/free")
     .split(",").map((m) => m.trim()).filter(Boolean);
-  const paidModels = String(env.FALLBACK_MODELS ||
+  const paidModels = String(env.FALLBACK_MODELS !== undefined ? env.FALLBACK_MODELS :
     [env.FALLBACK_MODEL || "cognitivecomputations/dolphin-mistral-24b-venice-edition",
      env.FALLBACK_MODEL_2 || "thedrummer/cydonia-24b-v4.1"].join(","))
     .split(",").map((m) => m.trim()).filter(Boolean);
@@ -987,7 +987,7 @@ async function handleStatus(env) {
     chatProvider: chatProvider(env).provider,
     chatBaseUrl: chatProvider(env).baseUrl,
     freeModel: env.PRIMARY_MODELS || env.FREE_MODELS || env.FREE_MODEL || "particle-ai/particle-1:free",
-    fallbackModel: env.FALLBACK_MODELS || env.FALLBACK_MODEL || "cognitivecomputations/dolphin-mistral-24b-venice-edition",
+    fallbackModel: env.FALLBACK_MODELS !== undefined ? env.FALLBACK_MODELS : env.FALLBACK_MODEL || "cognitivecomputations/dolphin-mistral-24b-venice-edition",
     fallbackModel2: env.FALLBACK_MODEL_2 || "thedrummer/cydonia-24b-v4.1",
   });
 }
