@@ -83,5 +83,13 @@
     "wrong": "Wrong PIN, try again.",
     "lock_minutes": "Too many tries. Try again in about {minutes} minutes.",
     "lock_seconds": "Too many tries. Try again in {seconds} seconds."
-  }
+  },
+  "chat_provider": "openrouter",
+  "chat_base_url": "https://openrouter.ai/api/v1",
+  "primary_models": "particle-ai/particle-1:free,openrouter/free,google/gemma-4-26b-a4b-it:free,z-ai/glm-5.3:free,nvidia/nemotron-3.5-lightning:free",
+  "nsfw_models": "nvidia/nemotron-3-ultra-550b-a55b:free,nvidia/nemotron-3.5-lightning:free,recursive/flint-v1.1:free,openrouter/free,openrouter/free",
+  "fallback_models": "cognitivecomputations/dolphin-mistral-24b-venice-edition,thedrummer/cydonia-24b-v4.1",
+  "chat_auth_header": "authorization",
+  "chat_auth_prefix": "Bearer ",
+  "chat_extra_headers": {}
 }

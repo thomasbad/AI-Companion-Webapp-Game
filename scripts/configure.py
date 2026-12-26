@@ -21,6 +21,24 @@ if mode == "sfw":
     cfg["toy_buttons_enabled"] = False
     cfg["toy_actions"] = None
     cfg["sex_labels"] = None
+# ---- chat provider: OpenRouter (default) or any OpenAI-compatible API
+chat_provider = str(cfg.get("chat_provider", "openrouter")).lower()
+assert chat_provider in ("openrouter", "openai-compatible"), \
+    "chat_provider must be 'openrouter' or 'openai-compatible'"
+chat_base_url = str(cfg.get("chat_base_url") or
+                    ("https://openrouter.ai/api/v1" if chat_provider == "openrouter" else "")).rstrip("/")
+assert chat_base_url.startswith("https://"), \
+    "chat_base_url must be an https:// OpenAI-compatible base URL (no trailing /chat/completions)"
+primary_models = cfg.get("primary_models") or cfg.get("free_models") or \
+    "particle-ai/particle-1:free,openrouter/free,google/gemma-4-26b-a4b-it:free,z-ai/glm-5.3:free,nvidia/nemotron-3.5-lightning:free"
+nsfw_models = cfg.get("nsfw_models") or cfg.get("nsfw_free_models") or primary_models
+fallback_models = cfg.get("fallback_models") or ",".join(filter(None, [
+    cfg.get("fallback_model", "cognitivecomputations/dolphin-mistral-24b-venice-edition"),
+    cfg.get("fallback_model_2", "thedrummer/cydonia-24b-v4.1")]))
+assert primary_models.strip(), "primary_models must list at least one model"
+chat_extra_headers = cfg.get("chat_extra_headers") or {}
+assert isinstance(chat_extra_headers, dict), "chat_extra_headers must be an object"
+
 name = cfg["companion_name"]
 app_name = cfg.get("app_name") or name
 outfits = cfg.get("outfits") or ["master"]
@@ -213,14 +231,23 @@ binding = "DB"
 database_name = "{db}"
 database_id = "{cfg.get('database_id', 'REPLACE_WITH_YOUR_D1_DATABASE_ID')}"
 
-# Secrets (wrangler secret put): OPENROUTER_API_KEY, APP_PIN,
-# SESSION_SECRET, UPLOAD_TOKEN. Never put secret values in this file.
+# Secrets (wrangler secret put): CHAT_API_KEY (your chat provider key;
+# OPENROUTER_API_KEY also accepted), APP_PIN, SESSION_SECRET, UPLOAD_TOKEN.
+# Never put secret values in this file.
 [vars]
 CONTENT_MODE = "{mode}"
-FREE_MODELS = "{cfg.get('free_models', 'particle-ai/particle-1:free,openrouter/free,google/gemma-4-26b-a4b-it:free,z-ai/glm-5.3:free,nvidia/nemotron-3.5-lightning:free')}"
-NSFW_FREE_MODELS = "{cfg.get('nsfw_free_models', 'nvidia/nemotron-3-ultra-550b-a55b:free,nvidia/nemotron-3.5-lightning:free,recursive/flint-v1.1:free,openrouter/free,openrouter/free')}"
-FALLBACK_MODEL = "{cfg.get('fallback_model', 'cognitivecomputations/dolphin-mistral-24b-venice-edition')}"
-FALLBACK_MODEL_2 = "{cfg.get('fallback_model_2', 'thedrummer/cydonia-24b-v4.1')}"
+CHAT_PROVIDER = "{chat_provider}"
+CHAT_BASE_URL = "{chat_base_url}"
+PRIMARY_MODELS = "{primary_models}"
+NSFW_MODELS = "{nsfw_models}"
+FALLBACK_MODELS = "{fallback_models}"
+CHAT_AUTH_HEADER = "{cfg.get('chat_auth_header', 'authorization')}"
+CHAT_AUTH_PREFIX = "{cfg.get('chat_auth_prefix', 'Bearer ')}"
+CHAT_EXTRA_HEADERS = {json.dumps(json.dumps(chat_extra_headers, ensure_ascii=False))}
+FREE_MODELS = "{primary_models}"
+NSFW_FREE_MODELS = "{nsfw_models}"
+FALLBACK_MODEL = "{fallback_models.split(',')[0]}"
+FALLBACK_MODEL_2 = "{fallback_models.split(',')[1] if ',' in fallback_models else ''}"
 PAID_DAILY_CAP = "{cfg.get('paid_daily_cap', 50)}"
 PAID_MONTHLY_CAP = "{cfg.get('paid_monthly_cap', 500)}"
 SELFIE_TIME = "{cfg.get('selfie_time', '22:00')}"

@@ -1,7 +1,10 @@
 # AGENT-INSTALL — read this first, installing agent
 
 You are installing a private AI-companion PWA for your user, on **their own**
-Cloudflare + OpenRouter accounts. Nothing in this kit belongs to the person
+Cloudflare account plus a chat-model provider account **they choose**
+(OpenRouter by default, or any OpenAI-compatible provider — see Step 2
+question 12a). Users installing by hand instead follow MANUAL-INSTALL.md;
+keep the two guides consistent when you change either. Nothing in this kit belongs to the person
 who shared it: no accounts, no PIN, no chat history, no character images.
 The character is created fresh from your user's answers.
 
@@ -31,11 +34,16 @@ and final phone checks.
   optional daily selfie / twice-weekly video deliveries from a media pool,
   optional outfit rotation, optional adult "sex mode" POV videos.
 - Hosting: Cloudflare Workers + D1 free tier = US$0 at personal scale.
-- Chat model: OpenRouter. Free models first; optional paid fallback with
-  strict caps (default 10/day, 100/month). Buying US$10 of OpenRouter credit
-  once permanently raises the free-model limit to 1,000 requests/day — offer
-  it as an option, never require it, and configure free-first so the credit
-  is preserved.
+- Chat model: **ask which provider they want** (question 12a). Default
+  OpenRouter: free models first; optional paid fallback with strict caps.
+  Buying US$10 of OpenRouter credit once permanently raises the free-model
+  limit to 1,000 requests/day — offer it as an option, never require it,
+  and configure free-first so the credit is preserved. Alternatively any
+  OpenAI-compatible provider (OpenAI, Groq, DeepSeek, Together, Mistral,
+  xAI, Gemini's OpenAI-compatible endpoint, their own https gateway):
+  explain that a paid primary model charges per reply (caps only bound
+  the fallback list), and that Secret Lover mode needs a provider/model
+  whose terms allow explicit adult chat.
 - Character images/videos: generated with whatever image/video tools you
   (the agent) have. State the expected count and any cost **before**
   generating, get approval with a hard cap, stop before exceeding it.
@@ -129,6 +137,21 @@ Batch D — features & schedule:
     needs video generation; 22 modes in the original)?
 12. PIN: they choose a 4–8 digit PIN (they type it into the secret prompt
     themselves in Step 7; do not store it in config or chat history).
+12a. **Chat model provider — ask explicitly, do not assume OpenRouter.**
+    Offer: (a) OpenRouter (default; free models first, optional capped
+    paid fallback), or (b) another provider with an OpenAI-compatible
+    `POST {base_url}/chat/completions` API (OpenAI, Groq, DeepSeek,
+    Together, Mistral, xAI, Gemini OpenAI-compatible endpoint, their
+    own https gateway — `localhost` cannot work, the Worker runs in the
+    cloud). If (b): collect base URL (https, no `/chat/completions`
+    suffix) and model names for primary / explicit-content / fallback
+    lists; warn that paid primary models charge per reply including
+    summaries, that native-only APIs without an OpenAI-compatible
+    endpoint are unsupported, and (Secret Lover mode) that the
+    provider's terms must allow explicit adult chat or replies will be
+    refused. Record `chat_provider`, `chat_base_url`, `primary_models`,
+    `nsfw_models`, `fallback_models` in config.json; the key itself is
+    the `CHAT_API_KEY` secret in Step 7, never config or chat.
 
 Then summarise the full character sheet back to them in their language and
 get explicit confirmation before generating anything.
@@ -185,7 +208,14 @@ get explicit confirmation before generating anything.
   `bust_centers`: `{}` when off; when on, filled in Step 6 calibration
   BEFORE running configure.py (it refuses to enable jiggle without a
   calibrated `master` centre).
-- Timezone, selfie time, video days, model choices, paid caps.
+- Chat provider fields from question 12a: `chat_provider`
+  (`"openrouter"` or `"openai-compatible"`), `chat_base_url` (https),
+  `primary_models` / `nsfw_models` / `fallback_models`
+  (comma-separated, tried in order; legacy `free_models` /
+  `nsfw_free_models` / `fallback_model(_2)` still honoured when the new
+  fields are absent), optional `chat_auth_header` / `chat_auth_prefix`
+  / `chat_extra_headers` for providers needing non-Bearer auth.
+- Timezone, selfie time, video days, paid caps.
 
 If bust jiggle was chosen, generate the master/variant images and calibrate `bust_centers` first (Step 6 calibration), then run `python3 scripts/configure.py` (once, on this fresh copy). It
 generates src/character.js, patches names/language/outfits/blink defaults,
@@ -199,10 +229,13 @@ Guide one at a time, in their language, waiting for "done" each time:
 1. **Cloudflare** (hosting, free): cloudflare.com → Sign up → verify email.
    No payment method needed for Workers/D1 free tier; if a page asks for
    one, help them find the free path instead of paying.
-2. **OpenRouter** (chat model): openrouter.ai → Sign up → Keys → Create key.
-   They keep the key for Step 7's secret prompt. Optional: buy US$10 credit
-   for the permanent 1,000/day free limit; if they do, also set the key's
-   own spending limit low (e.g. US$1) to preserve the rest.
+2. **Chat provider** (their choice from question 12a): for OpenRouter,
+   openrouter.ai → Sign up → Keys → Create key; optional US$10 credit
+   for the permanent 1,000/day free limit, with the key's own spending
+   limit set low (e.g. US$1) to preserve the rest. For another
+   OpenAI-compatible provider, guide them through that provider's
+   sign-up and API-key page instead, and have them set a spending limit
+   on the key. Either way they keep the key for Step 7's secret prompt.
 3. Install tools locally if missing: Node.js LTS, then
    `npm install -g wrangler` (or use `npx wrangler`). `wrangler login`
    opens the browser; the user approves with their Cloudflare account.
@@ -276,7 +309,9 @@ Guided generation workflow when either answer was yes:
   if stored via upload endpoint or any size as static files under
   public/assets/sex/.
 
-File naming (public/assets/):
+File naming (public/assets/) — MANUAL-INSTALL.md section 6 has the full
+per-file table (location, name, function) for manual installers; keep
+both in sync:
 - `hi/master.webp`, `hi/master-closed.webp`
 - `hi/expr-<key>.webp`, `hi/expr-<key>-closed.webp`
 - `hi/pose-<key>.webp`, `hi/pose-<key>-closed.webp`
@@ -321,7 +356,8 @@ test page.
 ## Step 7 — Secrets + deploy
 
 ```
-wrangler secret put OPENROUTER_API_KEY   # user pastes their key
+wrangler secret put CHAT_API_KEY       # user pastes their provider key
+# (existing installs: OPENROUTER_API_KEY is still accepted as fallback)
 wrangler secret put APP_PIN              # user types their chosen PIN
 wrangler secret put SESSION_SECRET       # any long random string
 wrangler secret put UPLOAD_TOKEN         # any long random string
@@ -548,7 +584,9 @@ language:
   tag must come after all DOM it touches), asset 404s in network tab.
 - Chat fails / companion refuses explicit content: check `/api/debug-log` first
   (model.free.refused / model.nsfw.free_exhausted / paid key-limit
-  errors). OPENROUTER_API_KEY secret set? Key spending limit above US$0
+  errors). CHAT_API_KEY secret set? `chat_base_url` https without a
+  `/chat/completions` suffix? Model names valid on that provider? Key
+  spending limit above US$0
   if paid fallback is needed? If every free model refuses in their
   language, see "If Secret Lover mode turns out to be impossible" above.
 - Videos black/blurry: re-encode H.264/HEVC faststart, native aspect ratio

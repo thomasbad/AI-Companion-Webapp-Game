@@ -5,7 +5,8 @@
 ## English
 
 A phone-first, private AI-companion web app (PWA) that you install on
-**your own** Cloudflare + OpenRouter accounts. Your companion — name, personality, appearance, language — is
+**your own** Cloudflare account and a chat-model provider you choose
+(OpenRouter by default, or any OpenAI-compatible provider). Your companion — name, personality, appearance, language — is
 created fresh from your answers, guided by your own AI agent.
 
 ### Features
@@ -29,7 +30,10 @@ created fresh from your answers, guided by your own AI agent.
 - PIN login, export/wipe your data, bounded backend debug log
   (300 rows max, never logs chat text or secrets).
 - Cost: Cloudflare Workers + D1 free tier (US$0 at personal scale);
-  OpenRouter free models first, optional capped paid fallback.
+  chat via OpenRouter free models first with optional capped paid
+  fallback — or connect another OpenAI-compatible provider instead
+  (OpenAI, Groq, DeepSeek, Together, Mistral, xAI, Gemini's
+  OpenAI-compatible endpoint, your own https gateway).
 
 ### How to install
 
@@ -43,7 +47,7 @@ agent and say:
 
 Your agent will: ask the mode first, then your companion's name,
 personality, appearance and language; hand-hold you through registering
-your own Cloudflare and OpenRouter accounts (you always type passwords,
+your own Cloudflare and chat-provider accounts (you always type passwords,
 OTP and keys yourself); generate the character images; deploy to your
 account; and verify with you on your phone (add to home screen).
 If Secret Lover mode turns out to be impossible with the available
@@ -51,18 +55,18 @@ models/tools, the agent will explain and recommend switching to
 Emotional Support mode instead of
 shipping a broken install.
 
-Manual install (if you prefer): copy `config.example.json` to
-`config.json`, fill it in, run `python3 scripts/configure.py`, create a
-D1 database and apply `schema.sql`, add your character assets under
-`public/assets/`, set the four secrets with `wrangler secret put`, then
-`wrangler deploy`. Full details in [AGENT-INSTALL.md](AGENT-INSTALL.md).
+Manual install (if you prefer, no AI agent): follow
+[MANUAL-INSTALL.md](MANUAL-INSTALL.md) — detailed step-by-step guide
+including every media file's location, name and function, and how to
+choose OpenRouter or another OpenAI-compatible chat provider.
 
 ---
 
 ## 中文
 
 一個以手機為優先的私人 AI 伴侶網頁應用程式（PWA），安裝在**你自己的**
-Cloudflare 與 OpenRouter 帳戶。你的伴侶——名稱、性格、外貌、語言——
+Cloudflare 帳戶與你自行選擇的對話模型供應商（預設 OpenRouter，或任何
+OpenAI 相容供應商）。你的伴侶——名稱、性格、外貌、語言——
 全部依照你的答案重新建立，並由你自己的 AI Agent 全程逐步引導完成。
 
 ### 功能
@@ -80,8 +84,10 @@ Cloudflare 與 OpenRouter 帳戶。你的伴侶——名稱、性格、外貌、
   播放，附回想畫廊與隱藏聊天欄按鈕）。
 - PIN 登入、匯出／清除資料、後端有限大小的除錯記錄（最多 300 行，
   永不記錄聊天內容或密鑰）。
-- 成本：Cloudflare Workers 與 D1 免費層（個人用量為 US$0）；OpenRouter
-  以免費模型優先，可選設有上限的付費後備。
+- 成本：Cloudflare Workers 與 D1 免費層（個人用量為 US$0）；對話預設
+  以 OpenRouter 免費模型優先、可選設有上限的付費後備，亦可改連其他
+  OpenAI 相容供應商（OpenAI、Groq、DeepSeek、Together、Mistral、xAI、
+  Gemini 的 OpenAI 相容接口，或自架 https 閘道）。
 
 ### 安裝方法
 
@@ -91,16 +97,15 @@ Cloudflare 與 OpenRouter 帳戶。你的伴侶——名稱、性格、外貌、
 > 選擇情感支援模式還是秘密情人模式，然後以我的語言逐步引導我完成。
 
 你的 Agent 會：先詢問模式，再詢問伴侶的名稱、性格、外貌與語言；逐步帶領
-你註冊自己的 Cloudflare 與 OpenRouter 帳戶（密碼、OTP 與密鑰永遠由你
+你註冊自己的 Cloudflare 與對話模型供應商帳戶（密碼、OTP 與密鑰永遠由你
 親自輸入）；生成角色圖片；部署至你的帳戶；最後與你在手機上驗證（加入
 主畫面）。如果現有模型或工具無法實現秘密情人模式，Agent 會解釋原因並建議
 改用情感支援模式，不會交付一個損壞的安裝。
 
-手動安裝（如有需要）：將 `config.example.json` 複製為 `config.json`
-並填寫，執行 `python3 scripts/configure.py`，建立 D1 資料庫並套用
-`schema.sql`，將角色圖片放入 `public/assets/`，以 `wrangler secret put`
-設定四個 secret，然後執行 `wrangler deploy`。詳情請參閱
-[AGENT-INSTALL.md](AGENT-INSTALL.md)。
+手動安裝（不使用 AI Agent）：請參閱
+[MANUAL-INSTALL.md](MANUAL-INSTALL.md)，內有詳細步驟、所有媒體檔案的
+放置位置、名稱與對應功能，以及如何選擇 OpenRouter 或其他
+OpenAI 相容對話模型供應商。
 
 ---
 
@@ -129,8 +134,10 @@ questionnaire, config format, asset specs and troubleshooting are in
    mode is the adults-only explicit mode (`"mode": "nsfw"`). Then work through the questionnaire in
    AGENT-INSTALL.md Step 2 in small batches, summarise the character
    sheet, and get explicit confirmation before generating anything.
-4. Hand-hold registration of the **user's own** Cloudflare and
-   OpenRouter accounts. Never ask for passwords, OTPs, card numbers or
+4. Hand-hold registration of the **user's own** Cloudflare account and
+   the chat provider **they choose** (ask explicitly — OpenRouter
+   default, or another OpenAI-compatible provider; AGENT-INSTALL.md
+   question 12a). Manual installers use MANUAL-INSTALL.md. Never ask for passwords, OTPs, card numbers or
    API keys in chat; the user types them into the providers' pages and
    `wrangler secret put` prompts themselves. Never deploy to
    anyone else's accounts.

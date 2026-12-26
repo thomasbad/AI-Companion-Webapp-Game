@@ -1441,7 +1441,7 @@ async function sendMessage(text, clientId, continueMode = false) {
   } catch (e) {
     if (e.message !== "unauthorized") {
       lastFailed = { text, clientId, continueMode };
-      toast(/OpenRouter|成人模式額度/.test(e.message || "") ? e.message : "傳唔到，__COMPANION_NAME__嗰邊冇反應……", true);
+      toast(/API key|成人模式額度|供應商/.test(e.message || "") ? e.message : "傳唔到，__COMPANION_NAME__嗰邊冇反應……", true);
       sayLine("嗚……老公，人哋嗰邊收唔到，你再講多次啦。");
     }
   } finally {
@@ -1600,7 +1600,8 @@ async function loadStatus() {
       `自拍池：${s.poolSelfies} 張`, `自拍片池：${s.poolVideos} 段`,
       `今日自拍：${s.todaySelfieDelivered ? "已傳送" : (s.todaySelfieStatus === "missed" ? "池空，今日冇得傳" : "今晚傳")}`,
       `付費模型今日／本月：${s.paidCallsToday} ／ ${s.paidCallsMonth} 次`,
-      `免費模型：${s.freeModel}`, `後備模型：${s.fallbackModel}`,
+      `對話供應商：${s.chatProvider || "openrouter"}`,
+      `主要模型：${s.freeModel}`, `後備模型：${s.fallbackModel}`,
     ].forEach((line, i) => { if (i) box.appendChild(document.createElement("br")); box.appendChild(document.createTextNode(line)); });
   } catch { $("status-box").textContent = "載入唔到狀態。"; }
 }

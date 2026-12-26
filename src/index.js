@@ -11,7 +11,15 @@ import { STATIC_FILES } from "./static.js";
 const TZ = "Asia/Hong_Kong";
 const SESSION_COOKIE = "companion_session";
 const SESSION_DAYS = 30;
-const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
+// Chat provider is configurable (config.json -> wrangler vars):
+// - CHAT_PROVIDER=openrouter (default): free-first OpenRouter routing below.
+// - CHAT_PROVIDER=openai-compatible: any provider exposing an
+//   OpenAI-compatible POST {CHAT_BASE_URL}/chat/completions endpoint
+//   (OpenAI, Groq, DeepSeek, Together, Mistral, xAI, Gemini's OpenAI-
+//   compatible endpoint, a self-hosted gateway, ...). The API key secret
+//   is CHAT_API_KEY (OPENROUTER_API_KEY is still accepted as a fallback
+//   so existing installations keep working unchanged).
 const WORKER_VERSION = "v86";
 // Bounded debug log (ring buffer in D1): at most 300 rows, each detail
 // truncated to 500 chars, so the table stays under ~200KB forever.
@@ -441,23 +449,56 @@ function isNsfwIntent(messages) {
   return !!lastUser && NSFW_INTENT.test(lastUser.content || "");
 }
 
-async function callOpenRouter(env, model, messages, maxTokens = 500) {
-  const res = await fetch(OPENROUTER_URL, {
-    method: "POST",
-    headers: {
-      "authorization": `Bearer ${env.OPENROUTER_API_KEY}`,
-      "content-type": "application/json",
-      "x-title": "Companion Companion",
-    },
-    body: JSON.stringify({ model, messages, max_tokens: maxTokens, temperature: 0.75, provider: { sort: "throughput" } }),
+function chatProvider(env) {
+  const provider = String(env.CHAT_PROVIDER || "openrouter").toLowerCase();
+  const baseUrl = String(env.CHAT_BASE_URL ||
+    (provider === "openrouter" ? OPENROUTER_BASE_URL : "")).replace(/\/+$/, "");
+  return { provider, baseUrl, apiKey: env.CHAT_API_KEY || env.OPENROUTER_API_KEY || "" };
+}
+
+async function callChatModel(env, model, messages, maxTokens = 500) {
+  const { provider, baseUrl, apiKey } = chatProvider(env);
+  if (!baseUrl) throw new Error("CHAT_BASE_URL not configured");
+  if (!apiKey) throw new Error("CHAT_API_KEY not configured");
+  const headers = { "content-type": "application/json" };
+  // Most OpenAI-compatible providers use Bearer auth. A provider needing a
+  // different header (e.g. Azure-style "api-key") can set CHAT_AUTH_HEADER
+  // and CHAT_AUTH_PREFIX ("" for a bare key) in wrangler vars.
+  const authHeader = String(env.CHAT_AUTH_HEADER || "authorization").toLowerCase();
+  const authPrefix = env.CHAT_AUTH_PREFIX ?? "Bearer ";
+  headers[authHeader] = `${authPrefix}${apiKey}`;
+  if (provider === "openrouter") headers["x-title"] = "AI Companion";
+  // Optional non-secret extra headers as JSON, e.g. an API version header.
+  if (env.CHAT_EXTRA_HEADERS) {
+    try {
+      const extra = JSON.parse(env.CHAT_EXTRA_HEADERS);
+      for (const [k, v] of Object.entries(extra)) {
+        if (typeof v === "string" && !/authorization|api[-_]?key/i.test(k)) {
+          headers[k.toLowerCase()] = v;
+        }
+      }
+    } catch { /* ignore malformed extra headers */ }
+  }
+  const body = { model, messages, max_tokens: maxTokens, temperature: 0.75 };
+  if (provider === "openrouter") body.provider = { sort: "throughput" };
+  const res = await fetch(`${baseUrl}/chat/completions`, {
+    method: "POST", headers, body: JSON.stringify(body),
   });
   if (!res.ok) {
     const detail = (await res.text().catch(() => "")).slice(0, 300);
-    throw new Error(`OpenRouter ${model} HTTP ${res.status}: ${detail}`);
+    throw new Error(`${provider} ${model} HTTP ${res.status}: ${detail}`);
   }
   const data = await res.json();
-  const text = data?.choices?.[0]?.message?.content?.trim() || "";
-  return { text, usage: data?.usage || null, model: data?.model || model };
+  const content = data?.choices?.[0]?.message?.content;
+  const text = (typeof content === "string" ? content
+    : Array.isArray(content)
+      ? content.map((part) => part?.text || "").join("")
+      : "").trim();
+  const usage = data?.usage ? {
+    prompt_tokens: data.usage.prompt_tokens ?? data.usage.input_tokens ?? null,
+    completion_tokens: data.usage.completion_tokens ?? data.usage.output_tokens ?? null,
+  } : null;
+  return { text, usage, model: data?.model || model };
 }
 
 async function paidCounts(env, hkt) {
@@ -487,23 +528,23 @@ async function recordUsage(env, hkt, model, paid, usage) {
 // - Summaries never spend paid credit (opts.allowPaid === false).
 async function callWithRouting(env, messages, maxTokens = 500, opts = {}) {
   const hkt = hktParts();
-  const freeModels = String(env.FREE_MODELS || env.FREE_MODEL ||
+  const freeModels = String(env.PRIMARY_MODELS || env.FREE_MODELS || env.FREE_MODEL ||
     "particle-ai/particle-1:free,openrouter/free,google/gemma-4-26b-a4b-it:free,z-ai/glm-5.3:free,nvidia/nemotron-3.5-lightning:free")
     .split(",").map((m) => m.trim()).filter(Boolean);
-  const nsfwFreeModels = String(env.NSFW_FREE_MODELS ||
+  const nsfwFreeModels = String(env.NSFW_MODELS || env.NSFW_FREE_MODELS ||
     "nvidia/nemotron-3-ultra-550b-a55b:free,nvidia/nemotron-3.5-lightning:free,recursive/flint-v1.1:free,openrouter/free,openrouter/free")
     .split(",").map((m) => m.trim()).filter(Boolean);
-  const paidModels = [
-    env.FALLBACK_MODEL || "cognitivecomputations/dolphin-mistral-24b-venice-edition",
-    env.FALLBACK_MODEL_2 || "thedrummer/cydonia-24b-v4.1",
-  ].filter(Boolean);
+  const paidModels = String(env.FALLBACK_MODELS ||
+    [env.FALLBACK_MODEL || "cognitivecomputations/dolphin-mistral-24b-venice-edition",
+     env.FALLBACK_MODEL_2 || "thedrummer/cydonia-24b-v4.1"].join(","))
+    .split(",").map((m) => m.trim()).filter(Boolean);
 
   async function tryFree(models = freeModels) {
     let lastError = null;
     for (const freeModel of models) {
       const started = Date.now();
       try {
-        const r = await callOpenRouter(env, freeModel, messages, maxTokens);
+        const r = await callChatModel(env, freeModel, messages, maxTokens);
         if (r.text && !looksLikeRefusal(r.text)) {
           await recordUsage(env, hkt, r.model, false, r.usage);
           await logDebug(env, "info", "model.free.ok",
@@ -534,7 +575,7 @@ async function callWithRouting(env, messages, maxTokens = 500, opts = {}) {
     for (const model of paidModels) {
       const started = Date.now();
       try {
-        const r = await callOpenRouter(env, model, messages, maxTokens);
+        const r = await callChatModel(env, model, messages, maxTokens);
         if (r.text && !looksLikeRefusal(r.text)) {
           await recordUsage(env, hkt, r.model, true, r.usage);
           await logDebug(env, "info", "model.paid.ok",
@@ -551,7 +592,7 @@ async function callWithRouting(env, messages, maxTokens = 500, opts = {}) {
         // A $0 per-key limit blocks every paid model; stop and surface it
         // clearly instead of masking it as a generic failure.
         if (/Key limit exceeded/i.test(e.message)) {
-          throw new Error("KEY_LIMIT: OpenRouter API key limit is US$0");
+          throw new Error("KEY_LIMIT: provider API key limit is US$0");
         }
       }
     }
@@ -758,7 +799,7 @@ async function handleChat(request, env, body) {
   const text = typeof body?.text === "string"
     ? body.text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim().slice(0, 4000) : "";
   if (!text && !continueMode) return err("text required");
-  if (!env.OPENROUTER_API_KEY) return err("OPENROUTER_API_KEY not configured", 500);
+  if (!chatProvider(env).apiKey) return err("CHAT_API_KEY not configured", 500);
   const clientId = typeof body?.clientId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(body.clientId) ? body.clientId : null;
 
   // Dedupe retries: same clientId reuses the stored user message.
@@ -801,7 +842,7 @@ async function handleChat(request, env, body) {
     ).bind(sanitizeLogDetail(e.message)).run().catch(() => {});
     await logDebug(env, "error", "chat.error", `ms=${Date.now() - chatStarted} error=${e.message}`);
     if (/^KEY_LIMIT:/.test(e.message)) {
-      return err("成人模式後備俾 OpenRouter API key 上限（US$0）擋住：去 openrouter.ai Keys 將上限改做 US$1 就得，唔會用晒啲 credit。", 502);
+      return err("成人模式後備俾供應商 API key 上限（US$0）擋住：去供應商 Keys 設定將上限改做 US$1 就得，唔會用晒啲 credit。", 502);
     }
     if (/^PAID_CAP:/.test(e.message)) {
       return err("今日成人模式額度用完，聽日再傾啦。", 502);
@@ -943,8 +984,10 @@ async function handleStatus(env) {
     lastError: await env.DB.prepare(
       "SELECT value FROM settings WHERE key='last_error'",
     ).first().then((r) => r?.value ? sanitizeLogDetail(r.value) : null).catch(() => null),
-    freeModel: env.FREE_MODELS || env.FREE_MODEL || "particle-ai/particle-1:free",
-    fallbackModel: env.FALLBACK_MODEL || "cognitivecomputations/dolphin-mistral-24b-venice-edition",
+    chatProvider: chatProvider(env).provider,
+    chatBaseUrl: chatProvider(env).baseUrl,
+    freeModel: env.PRIMARY_MODELS || env.FREE_MODELS || env.FREE_MODEL || "particle-ai/particle-1:free",
+    fallbackModel: env.FALLBACK_MODELS || env.FALLBACK_MODEL || "cognitivecomputations/dolphin-mistral-24b-venice-edition",
     fallbackModel2: env.FALLBACK_MODEL_2 || "thedrummer/cydonia-24b-v4.1",
   });
 }
@@ -1324,7 +1367,16 @@ export default {
     }
     // Static PWA shell: assets binding when deployed via wrangler,
     // otherwise the embedded copy from src/static.js.
-    if (env.ASSETS) return env.ASSETS.fetch(request);
+    if (env.ASSETS) {
+      const staticRes = await env.ASSETS.fetch(request);
+      // Assets may live either as files under public/assets/ (served by the
+      // assets binding) or direct-uploaded into D1 with seed-assets.py
+      // after deploy; fall through to the D1 lookup below on a static 404
+      // so both manual-install routes work.
+      if (staticRes.status !== 404 || !url.pathname.startsWith("/assets/")) {
+        return staticRes;
+      }
+    }
     const file = STATIC_FILES[url.pathname];
     if (!file && /^\/assets\/sex\/[a-z0-9-]+\.mp4$/.test(url.pathname)) {
       const single = await env.DB.prepare("SELECT data FROM assets WHERE path = ?")
