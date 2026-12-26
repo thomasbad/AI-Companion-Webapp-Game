@@ -55,10 +55,12 @@ models/tools, the agent will explain and recommend switching to
 Emotional Support mode instead of
 shipping a broken install.
 
-Manual install (if you prefer, no AI agent): follow
-[MANUAL-INSTALL.md](MANUAL-INSTALL.md) — detailed step-by-step guide
-including every media file's location, name and function, and how to
-choose OpenRouter or another OpenAI-compatible chat provider.
+Manual install (if you prefer, no AI agent): follow the
+[Manual Installation Guide (English)](MANUAL-INSTALL.md) ·
+[手動安裝說明（繁體中文）](MANUAL-INSTALL.zh-TW.md) — detailed
+step-by-step guide including every media file's location, name and
+function, and how to choose OpenRouter or another OpenAI-compatible
+chat provider.
 
 ---
 
@@ -103,9 +105,10 @@ OpenAI 相容供應商）。你的伴侶——名稱、性格、外貌、語言�
 改用情感支援模式，不會交付一個損壞的安裝。
 
 手動安裝（不使用 AI Agent）：請參閱
-[MANUAL-INSTALL.md](MANUAL-INSTALL.md)，內有詳細步驟、所有媒體檔案的
-放置位置、名稱與對應功能，以及如何選擇 OpenRouter 或其他
-OpenAI 相容對話模型供應商。
+[Manual Installation Guide (English)](MANUAL-INSTALL.md) ·
+[手動安裝說明（繁體中文）](MANUAL-INSTALL.zh-TW.md)，內有詳細步驟、
+所有媒體檔案的放置位置、名稱與對應功能，以及如何選擇 OpenRouter
+或其他 OpenAI 相容對話模型供應商。
 
 ---
 
@@ -137,7 +140,7 @@ questionnaire, config format, asset specs and troubleshooting are in
 4. Hand-hold registration of the **user's own** Cloudflare account and
    the chat provider **they choose** (ask explicitly — OpenRouter
    default, or another OpenAI-compatible provider; AGENT-INSTALL.md
-   question 12a). Manual installers use MANUAL-INSTALL.md. Never ask for passwords, OTPs, card numbers or
+   question 12a). Manual installers use MANUAL-INSTALL.md (English, the default) or MANUAL-INSTALL.zh-TW.md (Traditional Chinese). Never ask for passwords, OTPs, card numbers or
    API keys in chat; the user types them into the providers' pages and
    `wrangler secret put` prompts themselves. Never deploy to
    anyone else's accounts.

@@ -3,8 +3,9 @@
 You are installing a private AI-companion PWA for your user, on **their own**
 Cloudflare account plus a chat-model provider account **they choose**
 (OpenRouter by default, or any OpenAI-compatible provider — see Step 2
-question 12a). Users installing by hand instead follow MANUAL-INSTALL.md;
-keep the two guides consistent when you change either. Nothing in this kit belongs to the person
+question 12a). Users installing by hand instead follow MANUAL-INSTALL.md (English, the
+default/preferred version) or MANUAL-INSTALL.zh-TW.md (Traditional
+Chinese); keep all guides consistent when you change any of them. Nothing in this kit belongs to the person
 who shared it: no accounts, no PIN, no chat history, no character images.
 The character is created fresh from your user's answers.
 
@@ -309,7 +310,8 @@ Guided generation workflow when either answer was yes:
   if stored via upload endpoint or any size as static files under
   public/assets/sex/.
 
-File naming (public/assets/) — MANUAL-INSTALL.md section 6 has the full
+File naming (public/assets/) — MANUAL-INSTALL.md (English default;
+MANUAL-INSTALL.zh-TW.md in Traditional Chinese) section 6 has the full
 per-file table (location, name, function) for manual installers; keep
 both in sync:
 - `hi/master.webp`, `hi/master-closed.webp`
