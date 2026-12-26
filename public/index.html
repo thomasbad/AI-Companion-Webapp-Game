@@ -11,7 +11,7 @@
 <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png">
 <style>#scene{position:absolute!important;inset:0!important;height:100dvh!important}#app{position:fixed!important;inset:0!important;height:100dvh!important}#scene .scene-bg{display:block!important;opacity:1!important;visibility:visible!important;z-index:0!important}#scene .char-wrap{display:block!important;opacity:1!important;visibility:visible!important;z-index:2!important}#scene #char-gl{opacity:1!important;visibility:visible!important}#scene .char-wrap{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;transform:none!important;filter:none!important}#scene .char-img{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;filter:none!important}#scene .scene-glow,#scene .wing-glow,#scene .scene-vignette,#scene .hug-glow{display:none!important;opacity:0!important;background:none!important;box-shadow:none!important}#scene .particles,#scene .fx-layer{background:transparent!important;z-index:6!important;pointer-events:none!important}#scene .char-wrap{z-index:5!important}</style>
-<link rel="stylesheet" href="/styles.css?v=107">
+<link rel="stylesheet" href="/styles.css?v=109">
 </head>
 <body>
 
@@ -32,7 +32,7 @@
 <div id="app" class="hidden">
   <!-- Immersive scene: Companion IS the screen -->
   <div id="scene" class="scene emotion-neutral">
-    <img id="scene-bg" class="scene-bg" src="/assets/bedroom-bg.webp?v=107" alt="" aria-hidden="true">
+    <img id="scene-bg" class="scene-bg" src="/assets/bedroom-bg.webp?v=109" alt="" aria-hidden="true">
     <div id="char-wrap" class="char-wrap">
       <div id="gl-wrap" class="gl-wrap">
         <canvas id="char-gl" aria-label="__COMPANION_NAME__"></canvas>
@@ -53,16 +53,16 @@
   <!-- Top bar over scene -->
   <header class="top-bar">
     <span class="stage-name">__COMPANION_NAME__</span>
-    <span id="emotion-label" class="emotion-label">等緊你</span>
+    <span id="emotion-label" class="emotion-label">等你中</span>
     <span id="unread-badge" class="badge hidden">0</span>
-    <button id="outfit-btn" class="outfit-btn" aria-label="換衣">換衣</button>
+    <button id="outfit-btn" class="outfit-btn" aria-label="換衣服">換衣服</button>
     <button id="recall-btn" class="outfit-btn" aria-label="回想模式">回想</button>
     <button id="history-btn" class="icon-btn" aria-label="對話紀錄">☰</button>
     <button id="settings-btn" class="icon-btn" aria-label="設定">⚙</button>
   </header>
 
   <!-- v53 mini toy interaction buttons, right edge vertical -->
-  <nav id="toy-bar" class="toy-bar" aria-label="同__COMPANION_NAME__互動">
+  <nav id="toy-bar" class="toy-bar" aria-label="和__COMPANION_NAME__互動">
     <button class="toy-btn" data-toy="egg" aria-label="震蛋"><span class="toy-icon">◉</span><span class="toy-label">震蛋</span></button>
     <button class="toy-btn" data-toy="wand" aria-label="自慰器"><span class="toy-icon">♡</span><span class="toy-label">自慰器</span></button>
     <button class="toy-btn" data-toy="whip" aria-label="皮鞭"><span class="toy-icon">〰</span><span class="toy-label">皮鞭</span></button>
@@ -74,12 +74,12 @@
   <section id="dialogue" class="dialogue" aria-live="polite">
     <span class="dialogue-name">__COMPANION_NAME__</span>
     <p id="last-user-line" class="last-user-line hidden"></p>
-    <p id="dialogue-text" class="dialogue-text">老公，你嚟啦……人哋等咗你好耐。</p>
+    <p id="dialogue-text" class="dialogue-text">老公，你來了……人家等你好久了。</p>
     <div id="typing" class="typing hidden"><span></span><span></span><span></span></div>
   </section>
 
   <!-- Polaroid media card floating over scene -->
-  <div id="polaroid" class="polaroid hidden" role="dialog" aria-label="__COMPANION_NAME__傳嚟嘅相">
+  <div id="polaroid" class="polaroid hidden" role="dialog" aria-label="__COMPANION_NAME__傳來的照片">
     <div class="polaroid-card">
       <div id="polaroid-media"></div>
       <p id="polaroid-caption" class="polaroid-caption"></p>
@@ -108,8 +108,8 @@
 
   <!-- Composer -->
   <footer class="composer">
-    <textarea id="composer-input" rows="1" placeholder="同__COMPANION_NAME__講嘢… *動作*；/clear 清除對話" aria-label="訊息"></textarea>
-    <button id="magic-btn" class="wand-btn" type="button" aria-label="魔法棒：叫__COMPANION_NAME__自己延續落去" title="叫__COMPANION_NAME__自己延續落去"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 19.5 15 9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><path d="m14.2 3.8.9 2.2 2.2.9-2.2.9-.9 2.2-.9-2.2-2.2-.9 2.2-.9.9-2.2Z" fill="currentColor"/><path d="M19.5 11.5l.45 1.1 1.1.45-1.1.45-.45 1.1-.45-1.1-1.1-.45 1.1-.45.45-1.1ZM8.5 3.5l.4 1 1 .4-1 .4-.4 1-.4-1-1-.4 1-.4.4-1Z" fill="currentColor"/></svg></button>
+    <textarea id="composer-input" rows="1" placeholder="跟__COMPANION_NAME__說話… *動作*；/clear 清除對話" aria-label="訊息"></textarea>
+    <button id="magic-btn" class="wand-btn" type="button" aria-label="魔法棒：讓__COMPANION_NAME__自己接著說下去" title="讓__COMPANION_NAME__自己接著說下去"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 19.5 15 9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><path d="m14.2 3.8.9 2.2 2.2.9-2.2.9-.9 2.2-.9-2.2-2.2-.9 2.2-.9.9-2.2Z" fill="currentColor"/><path d="M19.5 11.5l.45 1.1 1.1.45-1.1.45-.45 1.1-.45-1.1-1.1-.45 1.1-.45.45-1.1ZM8.5 3.5l.4 1 1 .4-1 .4-.4 1-.4-1-1-.4 1-.4.4-1Z" fill="currentColor"/></svg></button>
     <button id="send-btn" class="primary">傳送</button>
   </footer>
 </div>
@@ -126,28 +126,28 @@
   </section>
   <section>
     <h3>記憶</h3>
-    <button id="memory-open" class="ghost" type="button">__COMPANION_NAME__記得嘅事</button>
+    <button id="memory-open" class="ghost" type="button">__COMPANION_NAME__記得的事</button>
   </section>
   <section>
     <h3>資料</h3>
     <button id="export-btn" class="ghost">匯出全部紀錄（JSON）</button>
     <button id="import-btn" class="ghost" type="button">匯入紀錄（JSON）</button>
-    <input id="import-file" type="file" accept="application/json,.json" class="hidden" aria-label="選擇匯入 JSON 檔案">
+    <input id="import-file" type="file" accept="application/json,.json" class="hidden" aria-label="選擇要匯入的 JSON 檔案">
     <button id="wipe-btn" class="danger">刪除全部資料</button>
     <button id="logout-btn" class="ghost">登出</button>
   </section>
 </div>
 <div id="drawer-backdrop" class="backdrop hidden"></div>
 <!-- Memory page -->
-<div id="memory-page" class="memory-page hidden" role="dialog" aria-modal="true" aria-label="__COMPANION_NAME__記得嘅事">
+<div id="memory-page" class="memory-page hidden" role="dialog" aria-modal="true" aria-label="__COMPANION_NAME__記得的事">
   <div class="drawer-head">
     <button id="memory-back" class="icon-btn" type="button" aria-label="返回設定">←</button>
-    <h2>__COMPANION_NAME__記得嘅事</h2>
+    <h2>__COMPANION_NAME__記得的事</h2>
     <button id="memory-close" class="icon-btn" type="button" aria-label="關閉">✕</button>
   </div>
   <ul id="facts-list" class="facts-list"></ul>
   <div class="row memory-add-row">
-    <input id="fact-input" type="text" placeholder="加一件事俾佢記住" maxlength="300" enterkeyhint="done">
+    <input id="fact-input" type="text" placeholder="加一件想讓她記住的事" maxlength="300" enterkeyhint="done">
     <button id="fact-add" class="primary small" type="button">加入</button>
   </div>
 </div>
@@ -162,6 +162,6 @@
     <div class="recall-head"><span>回想模式</span><button id="recall-close" class="icon-btn" aria-label="關閉回想">✕</button></div>
     <div id="recall-grid" class="recall-grid"></div>
   </div>
-<script src="/app.js?v=107"></script>
+<script src="/app.js?v=109"></script>
 </body>
 </html>

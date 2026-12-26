@@ -64,10 +64,10 @@ Fill it in with a text editor. Important fields:
 | --- | --- |
 | `companion_name` / `app_name` | Companion name / home-screen app name |
 | `mode` | `"sfw"` (Emotional Support) or `"nsfw"` (Secret Lover) |
-| `dialogue_language` / `lang_tag` | Dialogue language and BCP-47 tag, e.g. `en`, `ja`, `zh-Hant-HK` |
+| `dialogue_language` / `lang_tag` | Dialogue language and BCP-47 tag, e.g. `en`, `ja`, `zh-Hant-TW` |
 | `system_prompt` | Full character setup (identity, personality, relationship, forms of address, self-reference, content level, safe word, `*action*` rule). **It must end with the output-format rules**: reply first, last line `[emotion:X]` (X is neutral/happy/teasing/shy/jealous/submissive/sleepy); add a `[fact:short fact]` line for anything worth remembering long-term |
 | `pin_text` | The five PIN-login lines, translated into your language; keep `{minutes}` / `{seconds}` in `lock_minutes` / `lock_seconds` |
-| `ui_translations` | UI text map (original → your language). The template UI is Cantonese; leave `{}` for Cantonese, otherwise search the visible text in `public/index.html` and `public/app.js` and translate each string |
+| `ui_translations` | UI text map (original → your language). The template UI is Taiwan Traditional Chinese; leave `{}` for Taiwan Traditional Chinese, otherwise search the visible text in `public/index.html` and `public/app.js` and translate each string |
 | `tap_lines` / `zone_lines` / `idle_lines` / `emotion_labels` | Tap, body-zone, idle self-talk and emotion-label lines; 4–8 of each is a good start |
 | `selfie_captions` / `video_captions` | Caption text sent with delivered selfies / videos |
 | `media_keywords` | Words in your language that mean "send a selfie / send a video" |

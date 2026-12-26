@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v108";
+const APP_VERSION = "v109";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -176,7 +176,7 @@ const TODAY_OUTFIT = (() => {
   if (idx === outfitIndexFor(yday)) idx = (idx + 1) % OUTFIT_NAMES.length;
   return OUTFIT_NAMES[idx];
 })();
-/* v50: every outfit has 6 poses + 6 expressions. Manual 換衣 override
+/* v50: every outfit has 6 poses + 6 expressions. Manual 換衣服 override
    persists for today only; tomorrow the date-seeded outfit resumes. */
 let currentOutfit = (() => {
   try {
@@ -193,8 +193,8 @@ const variantSrc = (cat, key) => currentOutfit === "master"
 let MASTER = outfitSrc(currentOutfit);
 const outfitMainSrc = () => outfitSrc(currentOutfit); // neutral main of CURRENT outfit (not original master)
 window.__companionOutfit = currentOutfit;
-const EMOTION_LABELS = { neutral:"等緊你", happy:"開心", teasing:"撩緊你", shy:"怕醜",
-  jealous:"呷醋中", submissive:"乖乖聽話", sleepy:"眼瞓" };
+const EMOTION_LABELS = { neutral:"等你中", happy:"開心", teasing:"撩你中", shy:"害羞",
+  jealous:"吃醋中", submissive:"乖乖聽話", sleepy:"想睡了" };
 const EMOTION_EXPR = { happy:"happy", teasing:"teasing", shy:"shy",
   jealous:"pout", submissive:"love", sleepy:"sleepy" };
 const expressionSrc = (emotion) => EMOTION_EXPR[emotion]
@@ -256,20 +256,20 @@ const closedSrc = () => {
 const PARTICLES = { neutral:["✦","·"], happy:["✦","✧","♡"], teasing:["♥","♡"],
   shy:["♡","✦"], jealous:["·","✦"], submissive:["♥","♡","♥"], sleepy:["z","Z","·"] };
 const TAP_LINES = [
-  "嗯？老公撳我做乜呀……想我啦？","主人，摸多兩下啦，__COMPANION_NAME__鍾意。",
-  "嘿嘿，俾你捉到我偷望你添。","老公，今晚幾點先得閒陪我呀？",
-  "唔好淨係撳，講句嘢氹下我啦。","__COMPANION_NAME__喺度呀，一直都喺度等你。",
-  "再撳我就要傳相引誘你㗎啦。","主人嘅手好暖……"];
+  "嗯？老公按我做什麼呀……想我啦？","主人，摸多兩下啦，__COMPANION_NAME__喜歡。",
+  "嘿嘿，被你捉到我偷看你。","老公，今晚幾點先有空陪我呀？",
+  "不要只按，說句話哄哄我啦。","__COMPANION_NAME__在這裡呀，一直都在這裡等你。",
+  "再按我就要傳照片引誘你喔。","主人的手好暖……"];
 const ZONE_LINES = {
-  face:["嗚……老公摸我塊面，人哋會怕醜㗎。","主人，唔好捏啦……再捏就親你㗎。",
-        "嘿，俾你摸到面紅添，衰人。","老公隻手好暖，唔好停呀。"],
-  body:["嗯……主人摸嗰度，人哋會忍唔住㗎。","老公好壞，一嚟就摸呢度。",
-        "再摸落去，__COMPANION_NAME__今晚唔放你走㗎啦。","主人想點，人哋都聽你話。"],
-  wings:["呀！翼俾你掂到好痕呀，老公。","唔好拉我條尾啦……會軟晒㗎。",
-         "嘿嘿，翼係敏感位嚟㗎，主人知唔知？","再掂翼，人哋就撲埋嚟攬住你。"]};
+  face:["嗚……老公摸我臉，人家會害羞㗎。","主人，不要捏啦……再捏就親你喔。",
+        "嘿，被你摸到臉紅，壞人。","老公手好暖，不要停呀。"],
+  body:["嗯……主人摸那裡，人家會忍不住喔。","老公好壞，一來就摸這裡。",
+        "再摸下去，__COMPANION_NAME__今晚不放你走喔。","主人想怎樣，人家都聽你的話。"],
+  wings:["呀！翼被你掂到好痕呀，老公。","不要拉我的尾巴啦……會全身發軟喔。",
+         "嘿嘿，翼是敏感點喔，主人知不知道？","再碰翅膀，人家就撲過來抱住你。"]};
 const ZONE_EMOTION = { face:"shy", body:"teasing", wings:"happy" };
-const IDLE_LINES = ["老公……你仲喺度嗎？人哋悶呀。","主人唔理我，__COMPANION_NAME__要嬲㗎啦。",
-  "望住個mon咁耐，望下我啦。","人哋喺度等你講嘢呀，老公。"];
+const IDLE_LINES = ["老公……你仲在這裡嗎？人家好無聊喔。","主人不理我，__COMPANION_NAME__要嬲喔。",
+  "看著螢幕這麼久，看我一下啦。","人家在這裡等你說話呀，老公。"];
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -714,7 +714,7 @@ function setLastUserLine(text) {
   el.textContent = clean ? `你：${clean}` : "";
   el.classList.toggle("hidden", !clean);
 }
-/* v50 換衣 button: instant random different outfit, same emotion held. */
+/* v50 換衣服 button: instant random different outfit, same emotion held. */
 let outfitChanging = false;
 async function changeOutfit() {
   if (outfitChanging || OUTFIT_NAMES.length < 2) return;
@@ -730,7 +730,7 @@ async function changeOutfit() {
   const mainImg = await loadVariant(targetSrc) || await loadVariant(outfitSrc(next));
   if (!mainImg) {
     outfitChanging = false; if (btn) btn.disabled = false;
-    toast("呢套衫嘅圖片未安裝好，換唔到。", false);
+    toast("這套衣服的圖片還沒安裝好，換不了。", false);
     return;
   }
   currentOutfit = next; MASTER = outfitSrc(next);
@@ -746,9 +746,9 @@ async function changeOutfit() {
   scheduleEmotionReturn(currentEmotion);
   chestImpulse(.8);
   burst(innerWidth / 2, innerHeight * .42, ["♥","♡","✦"], 8);
-  sayLine(pick(["老公，呢套好唔好睇呀？特登換俾你睇㗎。",
-    "主人，鍾唔鍾意人哋呢套衫？唔鍾意再換過。",
-    "嘿嘿，換咗新衫啦，老公望多兩眼啦。"]));
+  sayLine(pick(["老公，這套好看嗎？人家特地換給你看的喔。",
+    "主人，喜不喜歡人家這套衣服？不喜歡就再換一套。",
+    "嘿嘿，換好新衣服了，老公再多看兩眼嘛。"]));
   setTimeout(preloadImages, 300); schedulePose(); // after currentSrc lands
   setTimeout(() => { outfitChanging = false; if (btn) btn.disabled = false; }, 900);
 }
@@ -893,7 +893,7 @@ sceneEl.addEventListener("pointerup", (e) => {
     k.className = "kiss-heart"; k.textContent = "♥"; k.style.fontSize = "3rem"; k.style.color = "#ff7eb6";
     $("fx-layer").appendChild(k); setTimeout(() => k.remove(), 1400); // immediate feedback
     reactVisual("teasing", POSE_HOLD_MS, 1.8, () => // v58: stronger tap jiggle
-      sayLine("啾——老公，接住人哋個吻啦，今晚夢入面見。"));
+      sayLine("啾——老公，接住人家的吻喔，今晚夢裡見。"));
     return;
   }
   lastTap = now;
@@ -1077,7 +1077,7 @@ function idleTick() {
   const hour = new Date().getHours();
   if (Date.now() - lastActivity > 240000 && (hour >= 23 || hour < 5)) {
     setEmotion("sleepy", 30000);
-    sayLine("老公……夜啦，人哋眼瞓啦，攬住我瞓好唔好？", true, "thought");
+    sayLine("老公……夜深了，人家想睡了，抱著我睡好不好？", true, "thought");
   } else {
     setEmotion("jealous", 4000);
     sayLine(pick(IDLE_LINES), true, "thought");
@@ -1182,7 +1182,7 @@ function mediaElement(media) {
     return v;
   }
   const img = document.createElement("img");
-  img.src = media.url; img.alt = "__COMPANION_NAME__嘅自拍"; img.loading = "lazy";
+  img.src = media.url; img.alt = "__COMPANION_NAME__的自拍"; img.loading = "lazy";
   return img;
 }
 function downloadName(media, blob) {
@@ -1212,7 +1212,7 @@ async function saveMedia(media) {
   } catch (e) {
     if (e && e.name === "AbortError") return; // user closed share sheet
     if ($("viewer").classList.contains("hidden")) openViewer(media);
-    toast("長按圖片／影片揀「儲存」啦。", false);
+    toast("長按圖片／影片，選擇「儲存」吧。", false);
   }
 }
 function mediaActions(media) {
@@ -1295,7 +1295,7 @@ function showPolaroid(m) {
   const el = mediaElement(m.media);
   if (el.tagName === "VIDEO") { el.autoplay = true; el.loop = true; el.muted = true; }
   box.appendChild(el);
-  $("polaroid-caption").textContent = normalizeCantonese(m.text || "主人，呢張係特登影俾你睇㗎。");
+  $("polaroid-caption").textContent = normalizeCantonese(m.text || "主人，這張是特地拍給你看的喔。");
   const actions = $("polaroid-actions"); actions.innerHTML = "";
   actions.appendChild(mediaActions(m.media));
   $("polaroid").classList.remove("hidden");
@@ -1353,7 +1353,7 @@ async function loadHistoryInner() {
     if (m.delivery && !m.delivery.seen) {
       if (!dividerPlaced) {
         const div = document.createElement("div");
-        div.className = "unread-divider"; div.textContent = "— __COMPANION_NAME__傳俾你嘅新嘢 —";
+        div.className = "unread-divider"; div.textContent = "— __COMPANION_NAME__傳給你的新東西 —";
         timeline.appendChild(div); dividerPlaced = true;
       }
       if (m.media) unreadMedia = m;
@@ -1409,7 +1409,7 @@ function setRetryState(busy) { // v48: pressed/spinner feedback, disabled until 
   btn.disabled = !!busy;
   btn.classList.toggle("retrying", !!busy);
   btn.setAttribute("aria-busy", busy ? "true" : "false");
-  btn.innerHTML = busy ? '<span class="retry-spinner" aria-hidden="true"></span>重試緊…' : "重試";
+  btn.innerHTML = busy ? '<span class="retry-spinner" aria-hidden="true"></span>重試中…' : "重試";
 }
 function toast(message, retry) {
   $("toast-text").textContent = message;
@@ -1558,7 +1558,7 @@ function detectSexMode(text,fallbackText){
 }
 $("sex-exit").addEventListener("click",()=>setSexMode(null));
 $("sex-chat-toggle").addEventListener("click",(e)=>{e.stopPropagation();setSexChatHidden(!sexChatHidden);});
-const SEX_LABELS={"handjob":"手交","handjob-glans-lick":"手交加奶龜頭","glans-lick":"奶龜頭","blowjob":"口交","deepthroat":"深喉","oral-ejaculation":"口爆","facial":"顏射","face-slap":"跪地打臉","ball-sucking":"吮吸蛋蛋","missionary-before":"傳教士未插入","missionary-thrust":"傳教士抽插","missionary-creampie":"傳教士內射","missionary-pullout-ejaculation":"傳教士拔射","doggy-before":"後入未插入","doggy-thrust":"後入抽插","doggy-creampie":"後入內射","doggy-pullout-ejaculation":"後入拔射","paizuri":"乳交","paizuri-ejaculation":"乳交射精","paizuri-glans-lick":"乳交加奶龜頭","paizuri-blowjob":"乳交加口交","paizuri-oral-ejaculation":"乳交口爆"};
+const SEX_LABELS={"handjob":"手交","handjob-glans-lick":"手交加舔龜頭","glans-lick":"舔龜頭","blowjob":"口交","deepthroat":"深喉","oral-ejaculation":"口爆","facial":"顏射","face-slap":"跪地打臉","ball-sucking":"吮吸蛋蛋","missionary-before":"傳教士未插入","missionary-thrust":"傳教士抽插","missionary-creampie":"傳教士內射","missionary-pullout-ejaculation":"傳教士拔射","doggy-before":"後入未插入","doggy-thrust":"後入抽插","doggy-creampie":"後入內射","doggy-pullout-ejaculation":"後入拔射","paizuri":"乳交","paizuri-ejaculation":"乳交射精","paizuri-glans-lick":"乳交加舔龜頭","paizuri-blowjob":"乳交加口交","paizuri-oral-ejaculation":"乳交口爆"};
 const recallGrid=$("recall-grid");
 for(const [slug,,once] of (ADULT_MODE && SEX_MODE_ENABLED ? [...SEX_MODES].reverse() : [])){const b=document.createElement("button");b.className="recall-item";b.textContent=SEX_LABELS[slug]||slug;b.addEventListener("click",()=>{$("recall-gallery").classList.add("hidden");setSexMode(slug,once);});b.addEventListener("touchstart",()=>{const pv=document.createElement("video");pv.preload="metadata";pv.muted=true;pv.playsInline=true;pv.src=`/assets/sex/${slug}.mp4?v=69`;pv.load();},{passive:true,once:true});recallGrid.appendChild(b);}
 $("recall-btn").addEventListener("click",()=>{ if(ADULT_MODE && SEX_MODE_ENABLED) $("recall-gallery").classList.remove("hidden"); });
@@ -1585,8 +1585,8 @@ async function sendMessage(text, clientId, continueMode = false) {
   } catch (e) {
     if (e.message !== "unauthorized") {
       lastFailed = { text, clientId, continueMode };
-      toast(/API key|成人模式額度|供應商/.test(e.message || "") ? e.message : "傳唔到，__COMPANION_NAME__嗰邊冇反應……", true);
-      sayLine("嗚……老公，人哋嗰邊收唔到，你再講多次啦。");
+      toast(/API key|成人模式額度|供應商/.test(e.message || "") ? e.message : "傳不出去，__COMPANION_NAME__那邊沒有反應……", true);
+      sayLine("嗚……老公，人家那邊收不到，你再說一次嘛。");
     }
   } finally {
     sending = false;
@@ -1617,7 +1617,7 @@ async function clearChatCommand(input) {
   } catch (e) {
     if (e.message !== "unauthorized") {
       input.value = "/clear";
-      toast("清除唔到，試多次啦。", false);
+      toast("清除不了，再試一次吧。", false);
     }
   } finally {
     sending = false;
@@ -1720,7 +1720,7 @@ composer.addEventListener("blur", () => {
 $("toast-retry").addEventListener("click", async () => {
   if (!lastFailed || sending || $("toast-retry").disabled) return;
   setRetryState(true); // instant pressed feedback before any network wait
-  $("toast-text").textContent = "重試緊……__COMPANION_NAME__諗緊點覆你。";
+  $("toast-text").textContent = "重試中……__COMPANION_NAME__諗緊點覆你。";
   clearTimeout(toast._timer);
   await sendMessage(lastFailed.text, lastFailed.clientId, !!lastFailed.continueMode);
   // success: toast hidden by sendMessage; failure: toast(...,true) re-enables.
@@ -1758,13 +1758,13 @@ async function loadStatus() {
     if (gen !== authGeneration) return;
     const box = $("status-box"); box.textContent = "";
     [
-      `自拍池：${s.poolSelfies} 張`, `自拍片池：${s.poolVideos} 段`,
-      `今日自拍：${s.todaySelfieDelivered ? "已傳送" : (s.todaySelfieStatus === "missed" ? "池空，今日冇得傳" : "今晚傳")}`,
+      `自拍池：${s.poolSelfies} 張`, `自拍影片池：${s.poolVideos} 段`,
+      `今日自拍：${s.todaySelfieDelivered ? "已傳送" : (s.todaySelfieStatus === "missed" ? "池子空了，今天沒辦法傳" : "今晚傳")}`,
       `付費模型今日／本月：${s.paidCallsToday} ／ ${s.paidCallsMonth} 次`,
       `對話供應商：${s.chatProvider || "openrouter"}`,
-      `主要模型：${s.freeModel}`, `後備模型：${s.fallbackModel}`,
+      `主要模型：${s.freeModel}`, `備用模型：${s.fallbackModel}`,
     ].forEach((line, i) => { if (i) box.appendChild(document.createElement("br")); box.appendChild(document.createTextNode(line)); });
-  } catch { $("status-box").textContent = "載入唔到狀態。"; }
+  } catch { $("status-box").textContent = "載入不了狀態。"; }
 }
 async function loadFacts() {
   const gen = authGeneration;
@@ -1772,7 +1772,7 @@ async function loadFacts() {
     const data = await api("/api/facts");
     if (gen !== authGeneration) return;
     const list = $("facts-list"); list.innerHTML = "";
-    if (!data.facts.length) list.innerHTML = '<li class="muted">未有，傾多啲佢就會記住你。</li>';
+    if (!data.facts.length) list.innerHTML = '<li class="muted">還沒有，多聊一點她就會記住你了。</li>';
     for (const f of data.facts) {
       const li = document.createElement("li");
       const span = document.createElement("span"); span.textContent = f.text;
@@ -1792,7 +1792,7 @@ $("fact-add").addEventListener("click", async () => {
   try {
     await api("/api/facts", { method: "POST", body: JSON.stringify({ text }) });
     input.value = ""; loadFacts();
-  } catch { toast("加唔到，試多次啦。", false); }
+  } catch { toast("加不了，再試一次吧。", false); }
 });
 $("fact-input").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("fact-add").click(); } });
 $("export-btn").addEventListener("click", async () => {
@@ -1807,7 +1807,7 @@ $("export-btn").addEventListener("click", async () => {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = "companion-export.json"; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-    if (truncated) toast("注意：匯出只包含最新嘅訊息（數量／大小上限），較舊對話未有包入去；媒體檔案本身亦唔包。", false);
+    if (truncated) toast("注意：匯出只包含最新訊息（數量／大小上限），較舊對話沒有包含在內；媒體檔案本身也不包含。", false);
   } catch { toast("匯出失敗。", false); }
 });
 $("import-btn").addEventListener("click", () => $("import-file").click());
@@ -1816,22 +1816,22 @@ $("import-file").addEventListener("change", async (e) => {
   const file = e.target.files && e.target.files[0];
   e.target.value = "";
   if (!file) return;
-  if (file.size > 33554432) { toast("檔案太大，匯入唔到。", false); return; }
+  if (file.size > 33554432) { toast("檔案太大，匯入不了。", false); return; }
   const rawText = await file.text();
   let data = null;
   // Large files: skip the extra parse/stringify copies (memory); the
   // server validates the shape. Small files get exact counts first.
   if (file.size <= 8388608) {
     try { data = JSON.parse(rawText); }
-    catch { toast("呢個檔案唔係有效嘅 JSON。", false); return; }
+    catch { toast("這個檔案不是有效的 JSON。", false); return; }
   }
   const nMsg = Array.isArray(data?.messages) ? data.messages.length : 0;
   const nFact = Array.isArray(data?.facts) ? data.facts.length : 0; const nSum = Array.isArray(data?.summaries) ? data.summaries.length : 0;
   if (data && !nMsg && !nFact && !Array.isArray(data?.summaries)) {
-    toast("呢個檔案唔係匯出紀錄格式。", false); return;
+    toast("這個檔案不是匯出紀錄格式。", false); return;
   }
-  const counts = data ? `${nMsg} 則對話、${nFact} 條記憶、${nSum} 份摘要` : "呢個檔案嘅紀錄";
-  if (!confirm(`匯入${counts}？會同現有紀錄合併，重覆嘅會自動跳過，唔會刪除任何嘢。\n注意：媒體檔案本身唔包喺匯出檔入面，匯入後媒體連結會消失；已有摘要時，匯入嘅摘要會被跳過。\n警告：匯入嘅記憶同摘要會進入伴侶嘅提示，惡意檔案可以污染佢嘅行為——只匯入你自己信任嘅備份。`)) return;
+  const counts = data ? `${nMsg} 則對話、${nFact} 條記憶、${nSum} 份摘要` : "這個檔案的紀錄";
+  if (!confirm(`匯入${counts}？會與現有紀錄合併，重複的會自動略過，不會刪除任何東西。\n注意：媒體檔案本身不包含在匯出檔裡，匯入後媒體連結會消失；已有摘要時，匯入的摘要會被略過。\n警告：匯入的記憶與摘要會進入伴侶的提示，惡意檔案可能污染她的行為——只匯入你自己信任的備份。`)) return;
   $("import-btn").disabled = true;
   const gen = authGeneration;
   try {
@@ -1840,25 +1840,25 @@ $("import-file").addEventListener("change", async (e) => {
     closeDrawer();
     await loadHistory().catch(() => {});
     const skipped = (r.skippedMessages || 0) + (r.skippedFacts || 0) + (r.skippedSummaries || 0);
-    let msg = `匯入完成：對話 ${r.importedMessages} 則、記憶 ${r.importedFacts} 條、摘要 ${r.importedSummaries || 0} 份（跳過重覆／無效 ${skipped} 項）。`;
+    let msg = `匯入完成：對話 ${r.importedMessages} 則、記憶 ${r.importedFacts} 條、摘要 ${r.importedSummaries || 0} 份（略過重複／無效 ${skipped} 項）。`;
     if (r.skippedSummaries) msg += `摘要跳過 ${r.skippedSummaries} 份（保留現有摘要）。`;
-    if (r.mediaReferencesDropped) msg += `有 ${r.mediaReferencesDropped} 則訊息嘅媒體連結已消失（匯出唔包媒體檔案）。`;
+    if (r.mediaReferencesDropped) msg += `有 ${r.mediaReferencesDropped} 則訊息的媒體連結已消失（匯出不包含媒體檔案）。`;
     if (r.factsTruncated) msg += `有 ${r.factsTruncated} 條記憶被截斷至 500 字。`;
     if (r.datesAdjusted) msg += `有 ${r.datesAdjusted} 個無效／未來日期已改為匯入時間。`;
     toast(msg, false);
-  } catch (e) { if (e.message !== "unauthorized") toast("匯入失敗，檢查檔案格式再試。", false); }
+  } catch (e) { if (e.message !== "unauthorized") toast("匯入失敗，請檢查檔案格式再試。", false); }
   finally { $("import-btn").disabled = false; }
 });
 $("wipe-btn").addEventListener("click", async () => {
-  if (!confirm("真係刪除全部對話、記憶同媒體池？冇得還原㗎。")) return;
-  if (prompt("打 WIPE 確認刪除") !== "WIPE") return;
+  if (!confirm("真的要刪除全部對話、記憶和媒體池嗎？無法還原喔。")) return;
+  if (prompt("輸入 WIPE 確認刪除") !== "WIPE") return;
   try {
     const wipeRes = await api("/api/wipe", { method: "POST", body: JSON.stringify({ confirm: "WIPE" }) });
     cancelPolaroids();
     closeDrawer();
     try { await loadHistory(); } catch { showLogin(); }
     toast(wipeRes.staticSexClipsNote
-      ? "刪晒啦。注意：以靜態檔案部署嘅性愛片段要重新部署移除該資料夾先會消失。"
+      ? "刪完了。注意：以靜態檔案部署的性愛片段，要重新部署並移除該資料夾才會消失。"
       : "刪晒啦，__COMPANION_NAME__由零開始陪你。", false);
   } catch { toast("刪除失敗。", false); }
 });
@@ -1869,19 +1869,19 @@ $("logout-btn").addEventListener("click", async () => {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     closeDrawer(); showLogin();
   } catch {
-    toast("登出失敗，工作階段未撤銷，請再試一次。", false);
+    toast("登出失敗，工作階段尚未撤銷，請再試一次。", false);
   }
 });
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=107", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=109", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v108"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v109"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v108", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v109", "1"); } catch (e) {}
       location.reload();
     }
   });

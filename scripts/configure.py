@@ -291,37 +291,37 @@ def js_inner(v):
 # ---- PIN page text: auto-translated by the installing agent into the
 # user's language system (script/variant included); see AGENT-INSTALL.md.
 PIN_DEFAULTS = {
-    "prompt": "主人，入 PIN 先入得嚟㗎。",
-    "button": "入去陪我",
-    "wrong": "PIN 唔啱，再試下啦。",
-    "lock_minutes": "試太多次啦，約 {minutes} 分鐘後再試。",
-    "lock_seconds": "試太多次啦，{seconds} 秒後再試。",
+    "prompt": "主人，要先輸入 PIN 才能進來喔。",
+    "button": "進來陪我",
+    "wrong": "PIN 不對，再試一次吧。",
+    "lock_minutes": "嘗試太多次了，約 {minutes} 分鐘後再試。",
+    "lock_seconds": "嘗試太多次了，{seconds} 秒後再試。",
 }
 assert cfg.get("pin_text") is None or isinstance(cfg["pin_text"], dict), "pin_text must be an object"
 if cfg.get("pin_text") is not None:
     assert set(cfg["pin_text"]) >= set(PIN_DEFAULTS), \
-        "pin_text must translate ALL five strings (partial translation leaves Cantonese on the PIN page)"
+        "pin_text must translate ALL five strings (partial translation leaves the Taiwan Traditional default on the PIN page)"
 pin_text = {**PIN_DEFAULTS, **(cfg.get("pin_text") or {})}
 assert all(isinstance(pin_text[k], str) and pin_text[k] for k in PIN_DEFAULTS), \
     "pin_text needs non-empty prompt/button/wrong/lock_minutes/lock_seconds strings"
 assert "{minutes}" in pin_text["lock_minutes"] and "{seconds}" in pin_text["lock_seconds"], \
     "pin_text lock_minutes/lock_seconds must keep {minutes}/{seconds}"
 _lang = str(cfg.get("dialogue_language", "")).lower()
-_is_cantonese = any(k in _lang for k in ("cantonese", "粵", "廣東", "广东", "yue"))
+_is_taiwan_traditional = any(k in _lang for k in ("taiwan", "台灣", "臺灣", "zh-tw", "zh-hant-tw")) or _lang in ("繁體中文", "繁体中文", "traditional chinese")
 _lang_tag = str(cfg.get("lang_tag", "en")).lower()
-if _is_cantonese and not _lang_tag.startswith(("zh", "yue")):
-    raise SystemExit("dialogue_language is Cantonese but lang_tag is not zh/yue: fix lang_tag (e.g. zh-Hant-HK) so the PIN/UI language guard cannot be bypassed")
-if not _is_cantonese:
+if _is_taiwan_traditional and _lang_tag not in ("zh-tw", "zh-hant-tw"):
+    raise SystemExit("dialogue_language is Taiwan Traditional Chinese but lang_tag is not zh-TW/zh-Hant-TW: fix lang_tag so the PIN/UI language guard cannot be bypassed")
+if not _is_taiwan_traditional:
     if not cfg.get("pin_text"):
         raise SystemExit("pin_text missing: translate the PIN page into the user's language system first (AGENT-INSTALL.md Step 3)")
     # Copying the example/defaults is not a translation.
     for _k in ("prompt", "button", "wrong"):
         if pin_text[_k] == PIN_DEFAULTS[_k]:
-            raise SystemExit(f"pin_text.{_k} is still the Cantonese default: translate the PIN page first")
-    # UI completeness: every Cantonese string in index.html plus the
+            raise SystemExit(f"pin_text.{_k} is still the Taiwan Traditional default: translate the PIN page first")
+    # UI completeness: every Taiwan Traditional string in index.html plus the
     # curated app.js UI strings must have a ui_translations entry whose
     # value actually differs from the original. An empty map (as in
-    # config.example.json) therefore cannot ship a Cantonese UI.
+    # config.example.json) therefore cannot ship a Taiwan Traditional UI.
     _html = (ROOT / "public/index.html").read_text(encoding="utf-8")
     _required = set()
     for _m in re.finditer(r">([^<]*[\u4e00-\u9fff][^<]*)<", _html):
@@ -331,15 +331,15 @@ if not _is_cantonese:
     for _m in re.finditer(r'(?:aria-label|placeholder|title)="([^"]*[\u4e00-\u9fff][^"]*)"', _html):
         _required.add(_m.group(1).strip())
     _required |= {
-        "傳唔到", "重試", "重試緊…", "對話已清除。", "清除唔到，試多次啦。",
-        "訊息太長，請分開幾段傳送。", "匯出失敗。", "檔案太大，匯入唔到。",
-        "呢個檔案唔係有效嘅 JSON。", "呢個檔案唔係匯出紀錄格式。",
-        "匯入失敗，檢查檔案格式再試。", "刪除失敗。", "登出失敗，工作階段未撤銷，請再試一次。",
-        "載入唔到狀態。", "加唔到，試多次啦。", "放大", "下載",
-        "長按圖片／影片揀「儲存」啦。", "刪除",
+        "傳不出去", "重試", "重試中…", "對話已清除。", "清除不了，再試一次吧。",
+        "訊息太長，請分開幾段傳送。", "匯出失敗。", "檔案太大，匯入不了。",
+        "這個檔案不是有效的 JSON。", "這個檔案不是匯出紀錄格式。",
+        "匯入失敗，請檢查檔案格式再試。", "刪除失敗。", "登出失敗，工作階段未撤銷，請再試一次。",
+        "載入不了狀態。", "加不了，再試一次吧。", "放大", "下載",
+        "長按圖片／影片，選擇「儲存」吧。", "刪除",
     }
     if not (mode == "nsfw" and cfg.get("toy_buttons_enabled") is True):
-        _required -= {"震蛋", "自慰器", "皮鞭", "嘴巴", "手指", "同__COMPANION_NAME__互動"}
+        _required -= {"震蛋", "自慰器", "皮鞭", "嘴巴", "手指", "和__COMPANION_NAME__互動"}
     if not (mode == "nsfw" and cfg.get("sex_mode_enabled")):
         _required -= {"性愛模式", "退出性愛模式", "✕ 退出", "隱藏聊天欄",
                       "隱藏／顯示聊天欄", "回想模式", "回想", "關閉回想"}
@@ -348,7 +348,7 @@ if not _is_cantonese:
                       if not _ui.get(s) or _ui.get(s) == s)
     if _missing:
         raise SystemExit(
-            "ui_translations incomplete for a non-Cantonese dialogue language: "
+            "ui_translations incomplete for a non-Taiwan-Traditional dialogue language: "
             f"{len(_missing)} UI strings untranslated, e.g. {_missing[:6]} "
             "(translate every visible string; see AGENT-INSTALL.md Step 3)")
 def pin_replace(t, js_strings=False):

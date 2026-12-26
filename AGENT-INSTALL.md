@@ -181,18 +181,18 @@ get explicit confirmation before generating anything.
   `prompt` (in-character line asking for the PIN), `button`, `wrong`
   (wrong-PIN message), `lock_minutes` (keep the `{minutes}` placeholder)
   and `lock_seconds` (keep `{seconds}`). Also set `lang_tag` to the
-  matching BCP-47 tag (e.g. `zh-Hant-HK`, `zh-Hans-CN`, `ja`, `en`) so
+  matching BCP-47 tag (e.g. `zh-Hant-TW`, `zh-Hans-CN`, `ja`, `en`) so
   `<html lang>` and the manifest match. `configure.py` refuses to run
-  without `pin_text` for non-Cantonese users, so the PIN page can never
+  without `pin_text` for non-Taiwan-Traditional users, so the PIN page can never
   ship in the wrong language.
 - `ui_translations`: map of original UI strings → dialogue-language strings.
   Grep `public/index.html` and `public/app.js` for user-visible text and
   translate every string (buttons, placeholders, toasts, aria-labels,
-  drawer). The PIN login page is handled separately via `pin_text` above. The template UI ships in Cantonese; if the dialogue
-  language is Cantonese you may leave this empty. Otherwise configure.py
-  enforces completeness (every Cantonese UI string in index.html plus the
+  drawer). The PIN login page is handled separately via `pin_text` above. The template UI ships in Taiwan Traditional Chinese; if the dialogue
+  language is Taiwan Traditional Chinese you may leave this empty. Otherwise configure.py
+  enforces completeness (every Taiwan Traditional UI string in index.html plus the
   curated app.js strings must be translated to a different value), so
-  copying config.example.json unchanged cannot ship a Cantonese UI.
+  copying config.example.json unchanged cannot ship a Taiwan Traditional UI.
 - `media_keywords`: words in their language that mean "send a selfie/video".
 - `outfits`: ["master"] plus one slug per extra outfit.
 - `mode`: `"sfw"` (Emotional Support mode) or `"nsfw"` (Secret Lover

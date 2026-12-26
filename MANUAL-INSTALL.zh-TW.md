@@ -60,7 +60,7 @@ cp config.example.json config.json
 | --- | --- |
 | `companion_name` / `app_name` | 伴侶名稱／主畫面應用程式名稱 |
 | `mode` | `"sfw"`（情感支援）或 `"nsfw"`（秘密情人） |
-| `dialogue_language` / `lang_tag` | 對話語言與 BCP-47 標籤，如 `zh-Hant-HK`、`ja`、`en` |
+| `dialogue_language` / `lang_tag` | 對話語言與 BCP-47 標籤，如 `zh-Hant-TW`、`ja`、`en` |
 | `system_prompt` | 完整角色設定（身份、性格、關係、稱呼、自稱、內容尺度、安全詞、`*動作*` 規則）。**必須以輸出格式規則結尾**：先回覆，最後一行 `[emotion:X]`（X 為 neutral/happy/teasing/shy/jealous/submissive/sleepy）；值得長期記住的事實加一行 `[fact:簡短事實]` |
 | `pin_text` | PIN 登入頁五句文字，翻譯成你使用的語言體系；`lock_minutes`／`lock_seconds` 保留 `{minutes}`／`{seconds}` |
 | `ui_translations` | 介面文字對照表（原文 → 你的語言）。模板介面為粵語；使用粵語可留 `{}`，其他語言請搜尋 `public/index.html` 與 `public/app.js` 的可見文字逐一翻譯 |
