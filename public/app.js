@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v101";
+const APP_VERSION = "v102";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -376,7 +376,13 @@ function showLogin() {
 function showApp() {
   $("login").classList.add("hidden"); $("app").classList.remove("hidden");
   const fb = $("char-fallback");
-  if (fb && (!fb.complete || !fb.naturalWidth)) { fb.removeAttribute("src"); fb.src = currentSrc; }
+  if (fb) {
+    let fbPath = "";
+    try { fbPath = new URL(fb.src).pathname; } catch (e) {}
+    if (fbPath !== currentSrc.split("?")[0] || !fb.complete || !fb.naturalWidth) {
+      fb.removeAttribute("src"); fb.src = currentSrc;
+    }
+  }
   preloadImages(); noteActivity();
 }
 
@@ -636,23 +642,24 @@ async function glLoadBlink() {
 let glInitialPromise = null;
 function glShowInitial() {
   if (glInitialPromise) return glInitialPromise;
-  glInitialPromise = (async () => {
-    try {
-      if (!glInit()) return;
-      const src = currentSrc;
-      const img = await loadVariant(src);
-      if (src !== currentSrc) { glInitialPromise = null; return glShowInitial(); }
-      if (!img || !GL.gl || GL.lost) { glFallback(true); return; }
-      GL.imgAspect = img.naturalWidth / img.naturalHeight;
-      if (GL.cur) glRelease(GL.cur);
-      if (GL.next) glRelease(GL.next);
-      GL.cur = glUpload(src, img, 0); GL.next = null; GL.pending = null; GL.mix = 1; GL.ready = true;
-      GL.blinkTex = null; GL.blinkKeyLoaded = null; GL.blinkLoadingKey = null;
-      GL.blinkMix = 0; GL.blinkTarget = 0;
-      glFallback(false); glResize(); glLoadBlink();
-    } finally { glInitialPromise = null; }
+  const run = (async () => {
+    if (!glInit()) return;
+    const src = currentSrc;
+    const img = await loadVariant(src);
+    if (src !== currentSrc) { glInitialPromise = null; return glShowInitial(); }
+    if (!img || !GL.gl || GL.lost) { glFallback(true); return; }
+    GL.imgAspect = img.naturalWidth / img.naturalHeight;
+    if (GL.cur) glRelease(GL.cur);
+    if (GL.next) glRelease(GL.next);
+    GL.cur = glUpload(src, img, 0); GL.next = null; GL.pending = null; GL.mix = 1; GL.ready = true;
+    if (GL.blinkTex && GL.gl) GL.gl.deleteTexture(GL.blinkTex);
+    GL.blinkTex = null; GL.blinkKeyLoaded = null; GL.blinkLoadingKey = null;
+    GL.blinkMix = 0; GL.blinkTarget = 0;
+    glFallback(false); glResize(); glLoadBlink();
   })();
-  return glInitialPromise;
+  glInitialPromise = run;
+  run.finally(() => { if (glInitialPromise === run) glInitialPromise = null; });
+  return run;
 }
 function setExpressionSrc(src, poseIn, onFail) {
   if (!poseIn) currentPose = null;
@@ -1063,20 +1070,17 @@ requestAnimationFrame(chestLoop);
 document.addEventListener("DOMContentLoaded", () => {
   const canvas = $("char-gl"); if (!canvas) return;
   canvas.addEventListener("webglcontextlost", (e) => {
-    e.preventDefault(); GL.lost = true; GL.ready = false; GL.pending = null; glFallback(true);
+    e.preventDefault(); GL.lost = true; GL.ready = false; GL.pending = null;
+    const fb = $("char-fallback");
+    if (fb) { let fbPath = ""; try { fbPath = new URL(fb.src).pathname; } catch (err) {}
+      if (fbPath !== currentSrc.split("?")[0]) fb.src = currentSrc; }
+    glFallback(true);
   });
-  canvas.addEventListener("webglcontextrestored", async () => {
+  canvas.addEventListener("webglcontextrestored", () => {
     GL.lost = false; GL.cur = null; GL.next = null; GL.pending = null;
     GL.blinkTex = null; GL.blinkKeyLoaded = null; GL.blinkLoadingKey = null;
     GL.blinkMix = 0; GL.blinkTarget = 0;
-    if (!glInit()) return;
-    const src = currentSrc;
-    const img = await loadVariant(src);
-    if (src !== currentSrc) { glShowInitial(); return; }
-    if (!img || !GL.gl) { glFallback(true); return; }
-    GL.cur = glUpload(src, img, 0); GL.mix = 1; GL.ready = true;
-    GL.blinkTex = null; GL.blinkKeyLoaded = null; GL.blinkLoadingKey = null; GL.blinkMix = 0; GL.blinkTarget = 0;
-    glFallback(false); glResize(); glLoadBlink();
+    glShowInitial();
   });
 });
 
@@ -1849,13 +1853,13 @@ $("logout-btn").addEventListener("click", async () => {
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=101", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=102", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v101"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v102"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v101", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v102", "1"); } catch (e) {}
       location.reload();
     }
   });
