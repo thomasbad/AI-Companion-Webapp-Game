@@ -20,7 +20,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 //   compatible endpoint, a self-hosted gateway, ...). The API key secret
 //   is CHAT_API_KEY (OPENROUTER_API_KEY is still accepted as a fallback
 //   so existing installations keep working unchanged).
-const WORKER_VERSION = "v102";
+const WORKER_VERSION = "v103";
 // Bounded debug log (ring buffer in D1): at most 300 rows, each detail
 // truncated to 500 chars, so the table stays under ~200KB forever.
 // Never log chat text, PINs, tokens, or API keys.

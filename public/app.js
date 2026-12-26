@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v102";
+const APP_VERSION = "v103";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -331,7 +331,13 @@ const IDLE_LINES = ["老公……你仲喺度嗎？人哋悶呀。","主人唔�
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-{ const fb = $("char-fallback"); if (fb && !fb.getAttribute("src")) fb.src = "/assets/master.webp"; }
+{ const fb = $("char-fallback");
+  if (fb) {
+    fb.addEventListener("error", () => {
+      if (!fb.src.endsWith("/assets/hi/master.webp")) fb.src = "/assets/hi/master.webp";
+    });
+    if (!fb.getAttribute("src")) fb.src = "/assets/master.webp";
+  } }
 // Login images stay on the public master asset: daily outfit mains are
 // login-protected, so pointing the PIN page at them would 401 logged out.
 let lastFailed = null, sending = false;
@@ -606,10 +612,11 @@ function loadVariant(src) {
     while (imgCache.size >= 40) imgCache.delete(imgCache.keys().next().value);
     imgCache.set(src, new Promise((res) => {
       const im = new Image(); im.decoding = "async";
-      im.onload = () => res(im);
-      im.onerror = () => { imgCache.delete(src); res(null); };
+      const timer = setTimeout(() => { imgCache.delete(src); res(null); }, 15000);
+      im.onload = () => { clearTimeout(timer); res(im); };
+      im.onerror = () => { clearTimeout(timer); imgCache.delete(src); res(null); };
       im.src = src;
-      if (im.decode) im.decode().then(() => res(im)).catch(() => {});
+      if (im.decode) im.decode().then(() => { clearTimeout(timer); res(im); }).catch(() => {});
     }));
   }
   return imgCache.get(src);
@@ -639,14 +646,17 @@ async function glLoadBlink() {
   GL.blinkTex = glTexture(GL.gl, img, 4);
   GL.blinkKeyLoaded = key;
 }
-let glInitialPromise = null;
+let glInitialPromise = null, glGeneration = 0;
 function glShowInitial() {
   if (glInitialPromise) return glInitialPromise;
   const run = (async () => {
+    if (!GL.ready) glFallback(true); // character visible while GL loads
     if (!glInit()) return;
-    const src = currentSrc;
+    const src = currentSrc, gen = glGeneration;
     const img = await loadVariant(src);
-    if (src !== currentSrc) { glInitialPromise = null; return glShowInitial(); }
+    if (src !== currentSrc || gen !== glGeneration) {
+      glInitialPromise = null; return glShowInitial();
+    }
     if (!img || !GL.gl || GL.lost) { glFallback(true); return; }
     GL.imgAspect = img.naturalWidth / img.naturalHeight;
     if (GL.cur) glRelease(GL.cur);
@@ -1070,14 +1080,14 @@ requestAnimationFrame(chestLoop);
 document.addEventListener("DOMContentLoaded", () => {
   const canvas = $("char-gl"); if (!canvas) return;
   canvas.addEventListener("webglcontextlost", (e) => {
-    e.preventDefault(); GL.lost = true; GL.ready = false; GL.pending = null;
+    e.preventDefault(); GL.lost = true; GL.ready = false; GL.pending = null; glGeneration += 1;
     const fb = $("char-fallback");
     if (fb) { let fbPath = ""; try { fbPath = new URL(fb.src).pathname; } catch (err) {}
       if (fbPath !== currentSrc.split("?")[0]) fb.src = currentSrc; }
     glFallback(true);
   });
   canvas.addEventListener("webglcontextrestored", () => {
-    GL.lost = false; GL.cur = null; GL.next = null; GL.pending = null;
+    GL.lost = false; GL.cur = null; GL.next = null; GL.pending = null; glGeneration += 1;
     GL.blinkTex = null; GL.blinkKeyLoaded = null; GL.blinkLoadingKey = null;
     GL.blinkMix = 0; GL.blinkTarget = 0;
     glShowInitial();
@@ -1853,13 +1863,13 @@ $("logout-btn").addEventListener("click", async () => {
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=102", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=103", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v102"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v103"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v102", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v103", "1"); } catch (e) {}
       location.reload();
     }
   });
