@@ -39,6 +39,12 @@ chat_base_url = str(cfg.get("chat_base_url") or
                     ("https://openrouter.ai/api/v1" if chat_provider == "openrouter" else "")).rstrip("/")
 assert chat_base_url.startswith("https://"), \
     "chat_base_url must be an https:// OpenAI-compatible base URL (no trailing /chat/completions)"
+from urllib.parse import urlparse as _urlparse
+_parsed_base = _urlparse(chat_base_url)
+assert _parsed_base.hostname and not _parsed_base.username and not _parsed_base.password \
+    and not _parsed_base.query and not _parsed_base.fragment \
+    and not any(ord(c) <= 32 for c in chat_base_url), \
+    "chat_base_url must not contain credentials, query, fragment or whitespace (keys go in secrets, never in config)"
 _primary_cfg = cfg.get("primary_models") or cfg.get("free_models")
 if chat_provider == "openai-compatible":
     assert _primary_cfg and str(_primary_cfg).strip(), \
@@ -94,6 +100,7 @@ for _k in ("worker_name", "database_name"):
         f"bad {_k}: 1-63 chars, lowercase letters/digits/hyphens, not ending in a hyphen"
 if cfg.get("bust_jiggle_enabled"):
     _centers = cfg.get("bust_centers") or {}
+    assert isinstance(_centers, dict), "bust_centers must be an object like {\"master\": [lx, ly, rx, ry]}"
     assert _centers.get("master"), "bust_jiggle_enabled requires calibrated bust_centers.master (AGENT-INSTALL.md Step 6)"
     for _key, _vals in _centers.items():
         assert isinstance(_vals, list) and len(_vals) == 4 and all(isinstance(v,(int,float)) and 0 <= v <= 1 for v in _vals), f"bad bust center {_key}: {_vals}"
@@ -119,7 +126,9 @@ for o in outfits:
     assert o == "master" or o not in _reserved, f"outfit slug {o} collides with a variant filename"
 _plan = cfg.get("asset_plan") or {}
 if isinstance(_plan, dict) and _plan.get("extra_outfits") is not None:
-    assert int(_plan["extra_outfits"]) == len(outfits) - 1, \
+    assert isinstance(_plan["extra_outfits"], int) and not isinstance(_plan["extra_outfits"], bool), \
+        "asset_plan.extra_outfits must be an integer"
+    assert _plan["extra_outfits"] == len(outfits) - 1, \
         "asset_plan.extra_outfits does not match outfits list length - 1"
 assert len(set(outfits)) == len(outfits), "outfits must not contain duplicates"
 _variants_all = ["expr-happy","expr-teasing","expr-shy","expr-pout","expr-love","expr-sleepy",

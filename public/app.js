@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v94";
+const APP_VERSION = "v95";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -1302,22 +1302,26 @@ async function loadHistoryInner() {
   scrollToBottom();
   const shownUnreadIds = data.messages
     .filter((m) => m.delivery && !m.delivery.seen).map((m) => m.id);
-  // Queue every unread delivery media (oldest first); each is marked
-  // seen only when its polaroid is actually shown.
+  // Queue EVERY unread delivery media (oldest first, including ones in
+  // the history window); each is marked seen only when its polaroid is
+  // actually shown. Non-media unread in the window is marked now.
   const queue = (data.unreadMediaList && data.unreadMediaList.length
     ? data.unreadMediaList
-    : (unreadMedia || data.unreadMedia ? [unreadMedia || data.unreadMedia] : []))
-    .filter((m) => !shownUnreadIds.includes(m.id));
+    : (unreadMedia || data.unreadMedia ? [unreadMedia || data.unreadMedia] : []));
+  const queueIds = new Set(queue.map((m) => m.id));
+  const markedSeen = new Set();
   const markSeen = (ids) => {
-    if (!ids.length) return;
-    api("/api/seen", { method: "POST", body: JSON.stringify({ ids }) })
+    const fresh = ids.filter((id) => !markedSeen.has(id));
+    fresh.forEach((id) => markedSeen.add(id));
+    if (!fresh.length) return;
+    api("/api/seen", { method: "POST", body: JSON.stringify({ ids: fresh }) })
       .then(() => {
-        const left = Math.max(0, (Number(badge.textContent) || 0) - ids.length);
+        const left = Math.max(0, (Number(badge.textContent) || 0) - fresh.length);
         badge.textContent = left;
         badge.classList.toggle("hidden", !left);
       }).catch(() => {});
   };
-  markSeen(shownUnreadIds);
+  markSeen(shownUnreadIds.filter((id) => !queueIds.has(id)));
   polaroidQueue = queue.slice(1).map((m) => ({ ...m, _markSeen: () => markSeen([m.id]) }));
   if (queue.length) setTimeout(() => {
     showPolaroid(queue[0]); markSeen([queue[0].id]);
@@ -1713,9 +1717,12 @@ $("export-btn").addEventListener("click", async () => {
     const res = await fetch("/api/export");
     if (!res.ok) throw new Error("export failed");
     const blob = await res.blob();
+    let truncated = false;
+    try { truncated = !!JSON.parse(await blob.text()).messages_truncated; } catch {}
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = "companion-export.json"; a.click();
     URL.revokeObjectURL(a.href);
+    if (truncated) toast("注意：匯出只包含頭 20000 則訊息，最新嘅對話未有包入去。", false);
   } catch { toast("匯出失敗。", false); }
 });
 $("wipe-btn").addEventListener("click", async () => {
@@ -1731,19 +1738,24 @@ $("wipe-btn").addEventListener("click", async () => {
   } catch { toast("刪除失敗。", false); }
 });
 $("logout-btn").addEventListener("click", async () => {
-  await fetch("/api/logout", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).catch(() => {});
-  closeDrawer(); showLogin();
+  try {
+    const res = await fetch("/api/logout", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    closeDrawer(); showLogin();
+  } catch {
+    toast("登出失敗，工作階段未撤銷，請再試一次。", false);
+  }
 });
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=94", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=95", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v94"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v95"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v94", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v95", "1"); } catch (e) {}
       location.reload();
     }
   });

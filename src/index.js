@@ -20,7 +20,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 //   compatible endpoint, a self-hosted gateway, ...). The API key secret
 //   is CHAT_API_KEY (OPENROUTER_API_KEY is still accepted as a fallback
 //   so existing installations keep working unchanged).
-const WORKER_VERSION = "v94";
+const WORKER_VERSION = "v95";
 // Bounded debug log (ring buffer in D1): at most 300 rows, each detail
 // truncated to 500 chars, so the table stays under ~200KB forever.
 // Never log chat text, PINs, tokens, or API keys.
@@ -180,6 +180,17 @@ async function bumpSessionEpoch(env) {
     "INSERT INTO settings (key, value) VALUES ('session_epoch', '1') " +
     "ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)",
   ).run(); // propagate: callers must not claim revocation that failed
+}
+async function dataEpoch(env) {
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE key='data_epoch'")
+    .first().catch(() => null);
+  return parseInt(row?.value, 10) || 0;
+}
+async function bumpDataEpoch(env) {
+  await env.DB.prepare(
+    "INSERT INTO settings (key, value) VALUES ('data_epoch', '1') " +
+    "ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)",
+  ).run();
 }
 async function makeSessionCookie(env) {
   const exp = Math.floor(Date.now() / 1000) + SESSION_DAYS * 86400;
@@ -726,7 +737,7 @@ async function deliverKind(env, kind, hkt) {
     // Pool empty: record the miss honestly, never fabricate media.
     if (!existing) {
       await env.DB.prepare(
-        "INSERT OR IGNORE INTO deliveries (kind, date_hkt, media_id, status) VALUES (?,?,NULL,'missed')",
+        "INSERT OR IGNORE INTO deliveries (kind, date_hkt, media_id, status, seen) VALUES (?,?,NULL,'missed',1)",
       ).bind(kind, hkt.date).run();
       await logDebug(env, "warn", "delivery.missed", `kind=${kind} date=${hkt.date} pool=empty`);
     }
@@ -873,6 +884,7 @@ async function buildPrompt(env) {
 }
 
 async function maybeSummarize(env) {
+  const epochAtStart = await dataEpoch(env);
   try {
     const countRow = await env.DB.prepare(
       "SELECT COUNT(*) AS c, MAX(id) AS max_id FROM messages WHERE role='user'",
@@ -900,6 +912,7 @@ async function maybeSummarize(env) {
     ], 400, { allowPaid: false, preferNsfw: isNsfwIntent([{ role: "user", content: transcript }]) });
     const text = normalizeCantonese(r.text.replace(/\[(emotion|fact):[^\]]*\]/gi, "").trim());
     if (text) {
+      if (await dataEpoch(env) !== epochAtStart) return; // wiped/cleared mid-summary
       await env.DB.prepare(
         "INSERT INTO summaries (text, up_to_message_id) VALUES (?,?)",
       ).bind(text.slice(0, 2000), countRow.max_id).run();
@@ -926,25 +939,38 @@ async function chatAttemptKey(replyClientId) {
 }
 async function claimChatAttempt(env, key) {
   const now = Math.floor(Date.now() / 1000);
+  // Prune day-old failed/stale claims so settings cannot accumulate.
+  await env.DB.prepare(
+    "DELETE FROM settings WHERE key LIKE 'ca:%' AND " +
+    "CAST(substr(value, instr(value, ':') + 1) AS INTEGER) < ?",
+  ).bind(now - 86400).run().catch(() => {});
+  const owner = `run:${now}:${crypto.randomUUID()}`;
   const ins = await env.DB.prepare(
     "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
-  ).bind(key, `run:${now}`).run();
-  if (ins.meta?.changes) return true;
+  ).bind(key, owner).run();
+  if (ins.meta?.changes) return owner;
   const row = await env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(key).first();
-  const [state, ts] = String(row?.value || "").split(":");
-  if (state === "run" && now - (parseInt(ts, 10) || 0) < 240) return false;
+  if (!row) { // deleted between insert-ignore and select: retry once
+    const retry = await env.DB.prepare(
+      "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+    ).bind(key, owner).run();
+    return retry.meta?.changes ? owner : null;
+  }
+  const [state, ts] = String(row.value || "").split(":");
+  if (state === "run" && now - (parseInt(ts, 10) || 0) < 240) return null;
   const upd = await env.DB.prepare(
     "UPDATE settings SET value=? WHERE key=? AND value=?",
-  ).bind(`run:${now}`, key, row.value).run();
-  return !!upd.meta?.changes;
+  ).bind(owner, key, row.value).run();
+  return upd.meta?.changes ? owner : null;
 }
-async function finishChatAttempt(env, key, ok) {
-  if (!key) return;
+async function finishChatAttempt(env, key, owner, ok) {
+  if (!key || !owner) return;
   if (ok) {
-    await env.DB.prepare("DELETE FROM settings WHERE key=?").bind(key).run().catch(() => {});
+    await env.DB.prepare("DELETE FROM settings WHERE key=? AND value=?")
+      .bind(key, owner).run().catch(() => {});
   } else {
-    await env.DB.prepare("UPDATE settings SET value=? WHERE key=?")
-      .bind(`fail:${Math.floor(Date.now() / 1000)}`, key).run().catch(() => {});
+    await env.DB.prepare("UPDATE settings SET value=? WHERE key=? AND value=?")
+      .bind(`fail:${Math.floor(Date.now() / 1000)}`, key, owner).run().catch(() => {});
   }
 }
 
@@ -980,7 +1006,8 @@ async function handleChat(request, env, body, ctx) {
     if (existing && !continueMode) userMsgId = existing.id;
   }
   const attemptKey = replyClientId ? await chatAttemptKey(replyClientId) : null;
-  if (attemptKey && !(await claimChatAttempt(env, attemptKey))) {
+  const attemptOwner = attemptKey ? await claimChatAttempt(env, attemptKey) : null;
+  if (attemptKey && !attemptOwner) {
     const done = await storedReply();
     if (done) return replyResponse(done);
     return err("duplicate request still in progress, retry shortly", 409);
@@ -992,7 +1019,7 @@ async function handleChat(request, env, body, ctx) {
       ).bind(text, clientId).run();
       userMsgId = inserted.meta.last_row_id;
     } catch (e) {
-      await finishChatAttempt(env, attemptKey, false);
+      await finishChatAttempt(env, attemptKey, attemptOwner, false);
       const done = await storedReply();
       if (done) return replyResponse(done);
       if (clientId) return err("duplicate request still in progress, retry shortly", 409);
@@ -1000,6 +1027,7 @@ async function handleChat(request, env, body, ctx) {
     }
   }
 
+  const epochAtStart = await dataEpoch(env);
   const prompt = await buildPrompt(env);
   if (continueMode) {
     // Internal direction only — never stored as a user message. Reply in
@@ -1013,7 +1041,7 @@ async function handleChat(request, env, body, ctx) {
   try {
     result = await callWithRouting(env, prompt, 1800);
   } catch (e) {
-    await finishChatAttempt(env, attemptKey, false);
+    await finishChatAttempt(env, attemptKey, attemptOwner, false);
     await env.DB.prepare(
       "INSERT INTO settings (key, value) VALUES ('last_error', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
     ).bind(sanitizeLogDetail(e.message)).run().catch(() => {});
@@ -1032,6 +1060,10 @@ async function handleChat(request, env, body, ctx) {
   const parsedReply = parseStructuredReply(result.text);
   const replyText = parsedReply.text.slice(0, 7500);
   const { emotion, fact } = parsedReply;
+  if (await dataEpoch(env) !== epochAtStart) {
+    await finishChatAttempt(env, attemptKey, attemptOwner, false);
+    return err("conversation was cleared while generating; send again", 409);
+  }
   let inserted;
   try {
     inserted = await env.DB.prepare(
@@ -1039,14 +1071,14 @@ async function handleChat(request, env, body, ctx) {
     ).bind(replyText, emotion, replyClientId).run();
   } catch (e) {
     const done = await storedReply();
-    await finishChatAttempt(env, attemptKey, !!done);
+    await finishChatAttempt(env, attemptKey, attemptOwner, !!done);
     if (done) return replyResponse(done);
     throw e;
   }
-  await finishChatAttempt(env, attemptKey, true);
+  await finishChatAttempt(env, attemptKey, attemptOwner, true);
   await env.DB.prepare("DELETE FROM settings WHERE key='last_error'").run().catch(() => {});
 
-  if (fact) {
+  if (fact && await dataEpoch(env) === epochAtStart) {
     try {
       const dup = await env.DB.prepare(
         "SELECT id FROM facts WHERE text=? LIMIT 1",
@@ -1069,6 +1101,7 @@ async function handleChat(request, env, body, ctx) {
   const wantsSelfie = /(自拍|傳相|影相|selfie|photo)/i.test(text);
   const kind = wantsVideo ? "video" : wantsSelfie ? "selfie" : null;
   if (kind) {
+   try {
     const reserve = kind === "video" ? 1 : 3;
     const pooled = await env.DB.prepare(
       "SELECT id, variety FROM media_pool WHERE kind=? AND status='pooled' ORDER BY id ASC LIMIT 20",
@@ -1106,6 +1139,11 @@ async function handleChat(request, env, body, ctx) {
         created_at: new Date().toISOString(),
       };
     }
+   } catch (e) {
+     // Reply is already stored: never 500 over on-demand media.
+     await logDebug(env, "warn", "media.ondemand.error", e.message);
+     mediaMessage = null;
+   }
   }
 
   return json({
@@ -1150,7 +1188,9 @@ async function handleHistory(request, env) {
   ).all().catch(() => ({ results: [] }));
   const unreadList = unreadRows.results || [];
   const unreadCountRow = await env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM deliveries WHERE seen = 0",
+    `SELECT COUNT(*) AS n FROM deliveries d
+     JOIN messages m ON m.delivery_id = d.id
+     WHERE d.seen = 0 AND d.status = 'delivered'`,
   ).first().catch(() => null);
   const toMediaMsg = (r) => r && r.media_id ? {
     id: r.id, role: "assistant", text: r.text,
@@ -1364,9 +1404,11 @@ async function handleExport(env) {
 
 async function handleClearChat(env) {
   const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first();
+  await bumpDataEpoch(env); // in-flight chat/summary must not resurrect data
   await env.DB.batch([
     env.DB.prepare("DELETE FROM messages"),
     env.DB.prepare("DELETE FROM summaries"),
+    env.DB.prepare("UPDATE deliveries SET seen=1 WHERE seen=0"),
   ]);
   await logDebug(env, "info", "chat.clear", `deletedMessages=${count?.n || 0}`);
   return json({ ok: true, deletedMessages: count?.n || 0 });
@@ -1378,6 +1420,10 @@ async function handleWipe(request, env, body) {
   const keys = { length: media?.n || 0 };
   await ensureDebugLogTable(env);
   await ensureLoginGuardTable(env);
+  // Revoke sessions and invalidate in-flight writes BEFORE deleting, so
+  // a later failure cannot leave old cookies valid over deleted data.
+  await bumpSessionEpoch(env);
+  await bumpDataEpoch(env);
   await env.DB.batch([
     env.DB.prepare("DELETE FROM login_guard"),
     env.DB.prepare("DELETE FROM debug_logs"),
@@ -1387,7 +1433,7 @@ async function handleWipe(request, env, body) {
     env.DB.prepare("DELETE FROM facts"),
     env.DB.prepare("DELETE FROM summaries"),
     env.DB.prepare("DELETE FROM usage"),
-    env.DB.prepare("DELETE FROM settings WHERE key != 'session_epoch'"),
+    env.DB.prepare("DELETE FROM settings WHERE key NOT IN ('session_epoch', 'data_epoch')"),
     // "Delete all data" must not leave the private sex-mode clips (or
     // obsolete test/Live2D payloads) behind in the assets table. The
     // PWA shell and outfit images stay so the app remains usable.
@@ -1397,10 +1443,8 @@ async function handleWipe(request, env, body) {
       "OR lower(path) LIKE '%/live2d/%'",
     ),
   ]);
-  // Epoch row survives the wipe (settings delete excludes it), so the
-  // bump always advances past every pre-wipe cookie. Return a fresh
-  // cookie so the current device stays logged in.
-  await bumpSessionEpoch(env);
+  // Epoch rows survive the wipe (settings delete excludes them) and were
+  // bumped before deletion. Return a fresh cookie so this device stays in.
   return json({ ok: true, deletedMedia: keys.length,
     staticSexClipsNote: "Sex clips deployed as static files under public/assets/sex/ cannot be deleted by the Worker; remove them by redeploying without that folder." }, 200,
     { "set-cookie": await makeSessionCookie(env) });
@@ -1482,6 +1526,27 @@ async function handleApi(request, env, url, ctx) {
     await refundGlobalLoginAttempt(env, now, globalClaim.failCount);
     await logDebug(env, "info", "auth.login.ok", "");
     return json({ ok: true }, 200, { "set-cookie": await makeSessionCookie(env) });
+  }
+
+  // Temp-asset cleanup accepts the upload token (seed-assets.py has no
+  // browser session) or a session; only .tmp- paths can be deleted.
+  if (path === "/api/asset-delete" && method === "POST") {
+    const tokenOk = env.UPLOAD_TOKEN
+      && await safeEqual(request.headers.get("x-upload-token") || "", env.UPLOAD_TOKEN);
+    if (!tokenOk) {
+      if (!(await hasSession(request, env))) return err("unauthorized", 401);
+      if (isCrossSiteRequest(request, url)) return err("forbidden", 403);
+    }
+    if (!hasJsonContentType(request)) return err("json required", 415);
+    const parsed = await readJsonLimited(request, 2048);
+    if (parsed.error) return err(parsed.error, parsed.status);
+    const assetPath = typeof parsed.value?.path === "string" ? parsed.value.path : "";
+    if (!/^\/assets\/[a-z0-9/_.-]+\.(webp|png|jpg|mp4)$/.test(assetPath)
+      || assetPath.includes("..") || !assetPath.includes(".tmp-")) {
+      return err("only temp asset paths can be deleted");
+    }
+    await env.DB.prepare("DELETE FROM assets WHERE path=?").bind(assetPath).run();
+    return json({ ok: true, path: assetPath });
   }
 
   // Upload also accepts a machine token so the external generator can
@@ -1597,15 +1662,6 @@ async function handleApi(request, env, url, ctx) {
     jsonBody = parsed.value;
   }
 
-  if (path === "/api/asset-delete" && method === "POST") {
-    const assetPath = typeof jsonBody?.path === "string" ? jsonBody.path : "";
-    if (!/^\/assets\/[a-z0-9/_.-]+\.(webp|png|jpg|mp4)$/.test(assetPath)
-      || assetPath.includes("..") || !assetPath.includes(".tmp-")) {
-      return err("only temp asset paths can be deleted");
-    }
-    await env.DB.prepare("DELETE FROM assets WHERE path=?").bind(assetPath).run();
-    return json({ ok: true, path: assetPath });
-  }
   if (path === "/api/logout" && method === "POST") {
     await bumpSessionEpoch(env); // revoke copied cookies too, all devices
     return json({ ok: true }, 200, {
