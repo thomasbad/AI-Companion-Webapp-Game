@@ -1,5 +1,5 @@
 -- Companion AI companion MVP - D1 schema
--- Apply with: wrangler d1 execute companion-companion --remote --file=./schema.sql
+-- Apply with: wrangler d1 execute ai-companion --remote --file=./schema.sql
 
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

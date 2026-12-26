@@ -19,15 +19,19 @@ TOKEN = os.environ.get("UPLOAD_TOKEN", "")
 if not BASE or not TOKEN:
     sys.exit("set COMPANION_URL and UPLOAD_TOKEN env vars (your own deployment)")
 
+MIMES = {".webp": "image/webp", ".png": "image/png", ".jpg": "image/jpeg",
+         ".jpeg": "image/jpeg", ".mp4": "video/mp4", ".webm": "video/webm"}
+
 def upload(kind, path, variety):
-    mime = "image/webp" if kind == "selfie" else "video/mp4"
+    mime = MIMES.get(path.suffix.lower(), "application/octet-stream")
     boundary = uuid.uuid4().hex
     body = b""
     for name, value in (("kind", kind), ("variety", json.dumps(variety, ensure_ascii=False))):
         body += (f"--{boundary}\r\nContent-Disposition: form-data; "
                  f'name="{name}"\r\n\r\n{value}\r\n').encode()
+    safe_name = path.name.replace('"', "_").replace("\r", "_").replace("\n", "_")
     body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
-             f'filename="{path.name}"\r\nContent-Type: {mime}\r\n\r\n').encode()
+             f'filename="{safe_name}"\r\nContent-Type: {mime}\r\n\r\n').encode()
     body += path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
     req = urllib.request.Request(
         BASE + "/api/media/upload", data=body, method="POST",
@@ -46,7 +50,13 @@ def main():
     manifest = {}
     mp = files[0].resolve().parent / "manifest.json"
     if mp.exists():
-        manifest = {m["name"]: m.get("variety", {}) for m in json.loads(mp.read_text())}
+        try:
+            entries = json.loads(mp.read_text())
+            manifest = {m["name"]: m.get("variety", {}) for m in entries
+                        if isinstance(m, dict) and isinstance(m.get("name"), str)}
+        except (ValueError, TypeError, AttributeError) as e:
+            sys.exit(f"bad manifest.json next to the files: {e} "
+                     '(expected [{"name": "file.webp", "variety": {...}}])')
     failed = 0
     for f in files:
         if not f.is_file():
@@ -55,7 +65,8 @@ def main():
             print(f"SKIP {f.name}: >=700KB, compress first"); failed += 1; continue
         status, text = upload(kind, f, manifest.get(f.name, {}))
         print(f"{f.name}: HTTP {status} {text[:120]}")
-        failed += status not in (200, 201)
+        # 409 = identical file already pooled; re-running is idempotent.
+        failed += status not in (200, 201, 409)
     print(f"done: {len(files) - failed}/{len(files)} uploaded")
     sys.exit(1 if failed else 0)
 

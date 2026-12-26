@@ -1,7 +1,8 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
 const APP_VERSION = "v90";
-const ADULT_MODE = true; // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
+const ADULT_MODE = true;
+const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
 function dbgLog() {}
 // Deterministic cleanup of common free-model Cantonese corruptions
@@ -167,7 +168,9 @@ function outfitIndexFor(date) {
   for (const c of key) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); }
   return (h >>> 0) % OUTFIT_NAMES.length;
 }
+const OUTFIT_ROTATION_ENABLED = true; // configure.py may disable daily rotation
 const TODAY_OUTFIT = (() => {
+  if (!OUTFIT_ROTATION_ENABLED) return OUTFIT_NAMES[0];
   const now = new Date(), yday = new Date(now); yday.setDate(now.getDate() - 1);
   let idx = outfitIndexFor(now);
   if (idx === outfitIndexFor(yday)) idx = (idx + 1) % OUTFIT_NAMES.length;
@@ -322,8 +325,9 @@ const IDLE_LINES = ["老公……你仲喺度嗎？人哋悶呀。","主人唔�
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-{ const fb = $("char-fallback"); if (fb) fb.src = MASTER;
-  document.querySelectorAll(".login-bg,.login-avatar").forEach((im) => { im.src = MASTER; }); }
+{ const fb = $("char-fallback"); if (fb) fb.src = MASTER; }
+// Login images stay on the public master asset: daily outfit mains are
+// login-protected, so pointing the PIN page at them would 401 logged out.
 let lastFailed = null, sending = false;
 let currentEmotion = "neutral", exprTimer = null, idleTimer = null, lastActivity = Date.now();
 let emotionReturnTimer = null;
@@ -340,7 +344,15 @@ async function api(path, options = {}) {
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
-function showLogin() { $("login").classList.remove("hidden"); $("app").classList.add("hidden"); }
+function showLogin() {
+  document.querySelectorAll("video").forEach((v) => { try { v.pause(); } catch (e) {} });
+  for (const id of ["recall-gallery","viewer","polaroid","drawer","drawer-backdrop","memory-page","history-sheet","history-backdrop","settings-sheet"]) {
+    const el = $(id); if (el) el.classList.add("hidden");
+  }
+  const tl = $("timeline"); if (tl) tl.innerHTML = "";
+  const dlg = $("dialogue-text"); if (dlg) dlg.textContent = "";
+  $("login").classList.remove("hidden"); $("app").classList.add("hidden");
+}
 function showApp() { $("login").classList.add("hidden"); $("app").classList.remove("hidden"); preloadImages(); noteActivity(); }
 
 /* ---------- expression crossfade ---------- */
@@ -423,7 +435,7 @@ const BUST_CENTERS = { // [Lx,Ly,Rx,Ry] in image UV, approx per variant
   "pose-hair":[.405,.415,.558,.415], "pose-kneel":[.405,.42,.558,.42],
   "pose-side":[.46,.42,.545,.42], "pose-lie":[.41,.44,.56,.44],
   "pose-stretch":[.405,.40,.558,.40] };
-const variantName = (src) => src.split("/").pop().replace(".webp", "");
+const variantName = (src) => src.split("/").pop().split("?")[0].replace(".webp", "");
 function makeMaskCanvas(name) {
   const c = document.createElement("canvas"); c.width = 256; c.height = 374;
   const x = c.getContext("2d");
@@ -546,9 +558,11 @@ function glResize() {
 }
 addEventListener("resize", glResize);
 addEventListener("orientationchange", () => setTimeout(glResize, 60));
-const imgCache = new Map();
+const imgCache = new Map(); // bounded LRU: hi-res variants must not pile up on iOS
 function loadVariant(src) {
+  if (imgCache.has(src)) { const hit = imgCache.get(src); imgCache.delete(src); imgCache.set(src, hit); return hit; }
   if (!imgCache.has(src)) {
+    while (imgCache.size >= 40) imgCache.delete(imgCache.keys().next().value);
     imgCache.set(src, new Promise((res) => {
       const im = new Image(); im.decoding = "async";
       im.onload = () => res(im); im.onerror = () => res(null); im.src = src;
@@ -1098,7 +1112,7 @@ function formatTime(iso) {
   if (!iso) return "";
   const d = new Date(iso.includes("T") ? iso : iso.replace(" ", "T") + "Z");
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString("zh-HK", { timeZone: "Asia/Hong_Kong", month: "numeric", day: "numeric",
+  return d.toLocaleString("__LANG_TAG__", { timeZone: "__TIMEZONE__", month: "numeric", day: "numeric",
     hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }
 function scrollToBottom() { const t = $("timeline"); t.scrollTop = t.scrollHeight; }
@@ -1256,7 +1270,8 @@ async function loadHistory() {
   badge.textContent = data.unread;
   badge.classList.toggle("hidden", !data.unread);
   scrollToBottom();
-  if (unreadMedia) setTimeout(() => showPolaroid(unreadMedia), 600);
+  const popMedia = unreadMedia || data.unreadMedia || null;
+  if (popMedia) setTimeout(() => showPolaroid(popMedia), 600);
   if (data.unread) api("/api/seen", { method: "POST", body: "{}" })
     .then(() => badge.classList.add("hidden")).catch(() => {});
 }
@@ -1403,7 +1418,7 @@ function resolveSexMode(text,current){
   return null;
 }
 function detectSexMode(text,fallbackText){
-  if(!ADULT_MODE) return false;
+  if(!ADULT_MODE || !SEX_MODE_ENABLED) return false;
   let r=resolveSexMode(text,sexMode);
   if(!r&&fallbackText) r=resolveSexMode(fallbackText,sexMode);
   if(!r) return false;
@@ -1551,7 +1566,7 @@ $("magic-btn").addEventListener("click", () => {
 });
 const composer = $("composer-input");
 composer.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submitComposer(); }
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submitComposer(); }
 });
 composer.addEventListener("input", (e) => {
   noteActivity();
@@ -1667,11 +1682,11 @@ $("logout-btn").addEventListener("click", async () => {
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=85", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=90", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
-  let __swReloaded = sessionStorage.getItem("companion-sw-v88");
+  let __swReloaded = sessionStorage.getItem("companion-sw-v90");
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (!__swReloaded) { sessionStorage.setItem("companion-sw-v88", "1"); location.reload(); }
+    if (!__swReloaded) { sessionStorage.setItem("companion-sw-v90", "1"); location.reload(); }
   });
 }
 try{$("scene").classList.remove("live2d");}catch(e){}

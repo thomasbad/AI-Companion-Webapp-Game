@@ -12,10 +12,10 @@ public/ becomes the served path (public/assets/hi/master.webp ->
 when it lives under a public/ directory; otherwise it is uploaded as
 /assets/<filename>. Supported: .webp .png .jpg .mp4.
 
-Uploads go one file per request to the token-guarded /api/asset-upload
-endpoint (never chunked through a chat/connector write). Files whose
-base64 exceeds the endpoint limit are sent as append chunks of the same
-file. Exits non-zero if any file fails, after trying the rest.
+Uploads go direct to the token-guarded /api/asset-upload endpoint (never
+chunked through a chat/connector write). Files whose base64 exceeds the
+endpoint limit are sent as append chunks to a temp path, then atomically
+renamed over the target. Exits non-zero if any file fails.
 """
 import base64, json, os, re, sys, urllib.request, urllib.error
 from pathlib import Path
@@ -31,7 +31,9 @@ if not BASE or not TOKEN:
 def served_path(path):
     parts = path.resolve().parts
     if "public" in parts:
-        rel = Path(*parts[parts.index("public") + 1:])
+        # Last occurrence: the kit may itself live under a folder named public.
+        idx = len(parts) - 1 - parts[::-1].index("public")
+        rel = Path(*parts[idx + 1:])
         return "/" + rel.as_posix()
     return "/assets/" + path.name
 
@@ -50,16 +52,25 @@ def upload(path):
     target = served_path(path)
     if not re.fullmatch(r"/assets/[a-z0-9/_.-]+\.(webp|png|jpg|mp4)", target):
         return target, 0, "bad served path: use lowercase letters/digits/-/_/. only"
+    if path.stat().st_size == 0:
+        return target, 0, "empty file"
     data = base64.b64encode(path.read_bytes()).decode()
     if len(data) > 1000000:
         return target, 0, "too large: base64 exceeds 1,000,000 chars, compress first"
     chunks = [data[i:i + CHUNK] for i in range(0, len(data), CHUNK)] or [""]
+    # Atomic replace: chunks land on a temp path first; one rename request
+    # swaps it in. A failed chunk leaves the previous good asset untouched.
+    stem, dot, ext = target.rpartition(".")
+    temp = f"{stem}.tmp.{ext}"
     for i, chunk in enumerate(chunks):
-        status, text = post({"path": target, "data": chunk,
+        status, text = post({"path": temp, "data": chunk,
                              "append": i > 0})
         if status != 200:
             return target, status, text
-    return target, 200, f"{path.stat().st_size} bytes, {len(chunks)} request(s)"
+    status, text = post({"path": target, "data": "", "rename_from": temp})
+    if status != 200:
+        return target, status, text
+    return target, 200, f"{path.stat().st_size} bytes, {len(chunks)} chunk(s) + rename"
 
 def main():
     if len(sys.argv) < 2:

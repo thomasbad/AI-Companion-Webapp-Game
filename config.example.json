@@ -14,8 +14,6 @@
     "submissive": "obedient",
     "teasing": "teasing you"
   },
-  "fallback_model": "cognitivecomputations/dolphin-mistral-24b-venice-edition",
-  "free_models": "particle-ai/particle-1:free,openrouter/free,google/gemma-4-26b-a4b-it:free,z-ai/glm-5.3:free,nvidia/nemotron-3.5-lightning:free",
   "idle_lines": [
     "Are you still there? I miss you.",
     "Come talk to me..."
@@ -69,8 +67,6 @@
     ]
   },
   "mode": "sfw",
-  "nsfw_free_models": "nvidia/nemotron-3-ultra-550b-a55b:free,nvidia/nemotron-3.5-lightning:free,recursive/flint-v1.1:free,openrouter/free,openrouter/free",
-  "fallback_model_2": "thedrummer/cydonia-24b-v4.1",
   "asset_plan": {
     "expressions_and_poses": true,
     "extra_outfits": 0
@@ -91,5 +87,11 @@
   "fallback_models": "cognitivecomputations/dolphin-mistral-24b-venice-edition,thedrummer/cydonia-24b-v4.1",
   "chat_auth_header": "authorization",
   "chat_auth_prefix": "Bearer ",
-  "chat_extra_headers": {}
+  "chat_extra_headers": {},
+  "outfit_rotation_enabled": true,
+  "daily_selfie_enabled": true,
+  "weekly_video_enabled": true,
+  "sfw_paid_fallback": false,
+  "extra_nsfw_keywords": [],
+  "extra_refusal_phrases": []
 }

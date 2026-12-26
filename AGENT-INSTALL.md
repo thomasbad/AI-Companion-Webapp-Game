@@ -201,14 +201,18 @@ get explicit confirmation before generating anything.
   Worker never uses the explicit-content model route. Write a wholesome/romantic
   system prompt to match.
 - `sex_mode_enabled`: true only if mode is Secret Lover (`"nsfw"`), they chose it AND you will generate the
-  videos (Step 6). If true, also translate `sex_labels` and rewrite the
-  regex patterns in `SEX_MODES` in public/app.js into their language
-  (slugs stay the same; patterns match their words for each act; keep the
-  order — specific before general).
+  videos (Step 6). If true, translate `sex_labels` (all 22, configure.py
+  enforces this) AND localise the dialogue resolver: the act/position
+  patterns live in `resolveSexMode()`/`sexFeature()` in public/app.js
+  (SEX_MODES only lists recall slugs) — add their language's words for each
+  act/position there, slugs unchanged, specific before general. Also fill
+  `extra_nsfw_keywords` and `extra_refusal_phrases` in config.json with
+  their language's explicit terms and model-refusal phrases so backend
+  routing works outside Cantonese/English.
 - `bust_jiggle_enabled`: exactly as answered in 9c (default false).
   `bust_centers`: `{}` when off; when on, filled in Step 6 calibration
   BEFORE running configure.py (it refuses to enable jiggle without a
-  calibrated `master` centre).
+  calibrated centres for EVERY outfit/variant).
 - Chat provider fields from question 12a: `chat_provider`
   (`"openrouter"` or `"openai-compatible"`), `chat_base_url` (https),
   `primary_models` / `nsfw_models` / `fallback_models`
@@ -301,8 +305,9 @@ Guided generation workflow when either answer was yes:
    with problems stated, never silently delete.
 3. Convert to the file naming below (WebP q~80, hi-res ~1664x2432) under
    `public/assets/`, then batch direct-upload the whole tree in Step 8
-   with `scripts/seed-assets.py` — one request per file to the
-   token-guarded `/api/asset-upload` endpoint, straight into D1. Do not
+   with `scripts/seed-assets.py` — direct to the token-guarded
+   `/api/asset-upload` endpoint into D1 (large files chunk to a temp path
+   then atomically rename, so a failed chunk never truncates a good asset). Do not
    upload images one-by-one through chat, and do not use chunked
    connector writes that raise an approval card per chunk.
 - **Media pool** (for daily selfie/weekly video): selfie-angle images
@@ -353,7 +358,9 @@ both in sync:
 WebP quality ~80, hi-res ~1664×2432 if source allows. Blink calibration
 defaults assume eyes near (0.451, 0.167); if blink shifts the face, measure
 the eye centre per variant and edit BLINK_EYE_DATA / BLINK_CAL_DATA rows in
-public/app.js (format documented above those constants). Test on the user's
+public/app.js AFTER configure.py has run (Step 7), then redeploy — or edit
+beforehand only with exactly one row per outfit, which configure.py now
+preserves (format documented above those constants). Test on the user's
 phone — sandbox checks do not prove phone behaviour. Risky display changes:
 test page first, integrate after their phone test passes, then delete the
 test page.
@@ -372,7 +379,9 @@ wrangler deploy
 ```
 
 Generate SESSION_SECRET/UPLOAD_TOKEN for them (e.g. `openssl rand -hex 32`)
-and have them paste; never commit them. Deploy prints their URL:
+and have them paste; never commit them. On a brand-new Worker the first
+`wrangler secret put` may ask whether to create the Worker — answer yes;
+the following `wrangler deploy` replaces the placeholder. Deploy prints their URL:
 `https://<worker>.<their-subdomain>.workers.dev`.
 
 ## Step 8 — Batch direct-upload assets + seed media pool + verify together
@@ -412,7 +421,9 @@ summary), media pool, assets, PIN and settings must all survive.
    facts, summaries, pooled media, assets — never read or copy chat content
    just to upgrade.
 2. **Back up before touching anything.** Have the user export their data
-   JSON from the app and keep it somewhere private; note the D1 Time Travel
+   JSON from the app and keep it somewhere private (export covers messages,
+   facts and summaries only — it is a record, not a full restorable backup;
+   D1 Time Travel below is the real rollback); note the D1 Time Travel
    bookmark/time so the database can be restored to the pre-upgrade minute.
    Keep a copy of their current configured code + config.json (it holds
    their character, language, outfit list, blink/bust calibration and
@@ -444,8 +455,9 @@ summary), media pool, assets, PIN and settings must all survive.
    logged-in session keep working.
 6. **Deploy and bust caches.** Bump `?v=` on app.js/styles.css in
    index.html and the service-worker cache name, deploy, then seed/upload
-   only changed shell files and any newly generated assets (direct upload,
-   one file per request, verify each). Tell the user to fully close and
+   the changed shell files by redeploying the Worker (asset-upload only
+   accepts media, not shell code) and any newly generated assets by direct
+   upload, verifying each. Tell the user to fully close and
    reopen the home-screen shortcut.
 7. **After updating, audit what the new features still need from the
    user — then ask only those questions.** Diff old vs new and check each

@@ -20,7 +20,7 @@
 | --- | --- | --- |
 | Cloudflare 帳戶 | Workers（程式）+ D1（資料庫） | 免費層，個人用量 US$0 |
 | 對話模型供應商帳戶 | 聊天回覆（見第 3 節，可選 OpenRouter 以外） | 視供應商；OpenRouter 有免費模型 |
-| 電腦：Node.js LTS、Python 3 | 執行 `configure.py` 與 Wrangler | 免費 |
+| 電腦：Node.js LTS、Python 3（Windows 需 `pip install tzdata pillow`）| 執行 `configure.py` 與 Wrangler | 免費 |
 | 角色圖片（自行生成或繪製） | 主畫面角色、表情、姿勢、眨眼、服裝 | 視你的生成工具 |
 | 可選：自拍圖／短片 | 每日自拍、每週影片媒體池 | 視你的生成工具 |
 | 可選（秘密情人模式）：POV 影片 | 性愛模式／回想模式 | 視你的生成工具 |
@@ -86,7 +86,7 @@ cp config.example.json config.json
 兩種安裝方式（AI Agent／手動）都可自行選擇供應商。程式支援：
 
 - **`openrouter`（預設）**：免費模型優先路由，付費後備有每日／每月
-  上限；摘要永遠只用免費模型。
+  上限；摘要永遠不會使用付費後備模型（若主要模型本身是付費模型，摘要仍會按主要模型計費）。
 - **`openai-compatible`**：任何提供 OpenAI 相容
   `POST {base_url}/chat/completions` 接口的供應商。
 
@@ -166,7 +166,7 @@ wrangler secret put UPLOAD_TOKEN     # 長隨機字串，用於媒體直傳
 wrangler deploy
 ```
 
-部署完成會顯示你的網址：
+全新 Worker 第一次執行 `wrangler secret put` 時可能詢問是否建立 Worker，請回答 yes；之後 `wrangler deploy` 會取代佔位程式。部署完成會顯示你的網址：
 `https://<worker_name>.<你的子網域>.workers.dev`。
 
 ## 6. 媒體檔案：位置、名稱與功能
@@ -186,9 +186,9 @@ wrangler deploy
    # 有性愛模式影片時再加 public/assets/sex
    ```
 
-   每個檔案一個請求直傳到受 token 保護的 `/api/asset-upload`，
-   逐檔顯示結果；失敗可重跑（同路徑覆寫）。靜態檔案不存在時，
-   程式會自動改讀 D1 中的同路徑資產。
+   檔案直傳到受 token 保護的 `/api/asset-upload`，逐檔顯示結果
+   （大檔案會分段上傳至暫存路徑再原子改名）；失敗可重跑。
+   D1 中已上傳的資產優先於 `public/assets/` 的舊靜態副本。
 
 共通規格：角色圖直式，建議 832×1216 或更高（高清版約 1664×2432），
 WebP 質素約 80；所有變體保持同一構圖、背景、身份與服裝，只改表情／

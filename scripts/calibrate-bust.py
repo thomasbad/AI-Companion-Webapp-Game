@@ -39,10 +39,12 @@ def grid(paths, outdir):
 def check(config, assets, outdir):
     cfg = json.loads(Path(config).read_text()); centers = cfg.get("bust_centers") or {}
     assert cfg.get("bust_jiggle_enabled") and centers.get("master"), "enable jiggle + master centre first"
-    outdir.mkdir(parents=True, exist_ok=True); items = []
+    outdir.mkdir(parents=True, exist_ok=True); items = []; missing = []
     for name, vals in sorted(centers.items()):
         p = assets / f"{name}.webp"
-        if not p.exists(): print("MISSING", p); continue
+        if not p.exists(): print("MISSING", p); missing.append(name); continue
+        assert isinstance(vals, list) and len(vals) == 4 and all(
+            isinstance(v, (int, float)) and 0 <= v <= 1 for v in vals), f"bad centre {name}: {vals}"
         im = Image.open(p).convert("RGB"); W, H = im.size; d = ImageDraw.Draw(im)
         for cx, cy, col in [(vals[0], vals[1], "red"), (vals[2], vals[3], "lime")]:
             x, y, r = cx * W, cy * H, W * .155
@@ -52,6 +54,8 @@ def check(config, assets, outdir):
     for i in range(0, len(items), 12):
         sheet(items[i:i+12], outdir / f"bust-check-{i//12+1}.jpg")
     print(f"{len(items)} overlays; crosshairs must sit on each bust centre, ellipses cover bust only (not arms/background).")
+    if missing:
+        raise SystemExit(f"missing images for calibrated centres: {', '.join(missing)}")
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); sub = ap.add_subparsers(dest="cmd", required=True)

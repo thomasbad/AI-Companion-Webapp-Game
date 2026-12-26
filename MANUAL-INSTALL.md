@@ -20,7 +20,7 @@ file name and function of every media file**.
 | --- | --- | --- |
 | Cloudflare account | Workers (program) + D1 (database) | Free tier; US$0 at personal scale |
 | Chat-model provider account | Chat replies (section 3; OpenRouter or another provider) | Depends on provider; OpenRouter has free models |
-| Computer with Node.js LTS and Python 3 | Runs `configure.py` and Wrangler | Free |
+| Computer with Node.js LTS and Python 3 (Windows: `pip install tzdata pillow`) | Runs `configure.py`, bust calibration and Wrangler | Free |
 | Character images (generated or drawn by you) | Main-screen character, expressions, poses, blinking, outfits | Depends on your image tool |
 | Optional: selfie images / short videos | Daily selfie and weekly video media pool | Depends on your generation tool |
 | Optional (Secret Lover mode): POV videos | Sex mode / recall gallery | Depends on your generation tool |
@@ -92,7 +92,7 @@ Both installation routes (AI agent or manual) may choose any provider.
 The program supports:
 
 - **`openrouter` (default)**: free-model-first routing, with daily /
-  monthly caps on the paid fallback; summaries always use free models.
+  monthly caps on the paid fallback; summaries never use the paid fallback (with a paid primary model they still bill as ordinary primary calls).
 - **`openai-compatible`**: any provider exposing an OpenAI-compatible
   `POST {base_url}/chat/completions` endpoint.
 
@@ -181,7 +181,9 @@ wrangler secret put UPLOAD_TOKEN     # long random string, for media direct uplo
 wrangler deploy
 ```
 
-Deploying prints your URL:
+On a brand-new Worker the first `wrangler secret put` may ask whether to
+create the Worker — answer yes; `wrangler deploy` then replaces the
+placeholder. Deploying prints your URL:
 `https://<worker_name>.<your-subdomain>.workers.dev`.
 
 ## 6. Media files: location, name and function
@@ -203,10 +205,10 @@ Deploying prints your URL:
    # add public/assets/sex if you have sex-mode videos
    ```
 
-   Each file is sent in one request to the token-protected
-   `/api/asset-upload`, with a per-file result; re-running is safe (same
-   path overwrites). When a static file is missing, the program
-   automatically reads the same path from D1 instead.
+   Files go direct to the token-protected `/api/asset-upload` with a
+   per-file result (large files chunk to a temp path then atomically
+   rename); re-running is safe. D1-seeded assets take precedence over
+   stale static copies under `public/assets/`.
 
 Common specs: portrait character images, 832×1216 or higher recommended
 (hi-res about 1664×2432), WebP quality about 80. Keep the same

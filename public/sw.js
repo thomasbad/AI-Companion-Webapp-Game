@@ -1,12 +1,13 @@
 // Basic offline shell cache. /api/* is NEVER cached (private chat + media).
 const CACHE = "companion-shell-v90";
 const SHELL = [
-  "/", "/index.html", "/app.js", "/styles.css",
+  "/", "/index.html", "/app.js?v=90", "/styles.css?v=90",
   "/manifest.webmanifest", "/assets/hi/master.webp",
 ];
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)));
+  event.waitUntil(caches.open(CACHE).then((c) =>
+    Promise.all(SHELL.map((u) => c.add(u).catch(() => {}))))); // one missing asset must not kill install
   self.skipWaiting();
 });
 
@@ -35,6 +36,6 @@ self.addEventListener("fetch", (event) => {
         caches.open(CACHE).then((c) => c.put(event.request, copy));
       }
       return res;
-    }).catch(() => caches.match(event.request)),
+    }).catch(() => caches.match(event.request, { ignoreSearch: isShell })),
   );
 });
