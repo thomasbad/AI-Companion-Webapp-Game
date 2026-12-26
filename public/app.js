@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v98";
+const APP_VERSION = "v99";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -621,7 +621,8 @@ async function glShowInitial() {
   if (!glInit()) return;
   const src = currentSrc;
   const img = await loadVariant(src);
-  if (!img || !GL.gl || GL.lost || src !== currentSrc) { glFallback(true); return; }
+  if (img && src !== currentSrc) { glShowInitial(); return; } // outfit changed mid-load: retry current
+  if (!img || !GL.gl || GL.lost) { glFallback(true); return; }
   GL.imgAspect = img.naturalWidth / img.naturalHeight;
   GL.cur = glUpload(src, img, 0); GL.next = null; GL.pending = null; GL.mix = 1; GL.ready = true;
   glFallback(false); glResize(); glLoadBlink();
@@ -745,7 +746,7 @@ async function changeOutfit() {
   sayLine(pick(["老公，呢套好唔好睇呀？特登換俾你睇㗎。",
     "主人，鍾唔鍾意人哋呢套衫？唔鍾意再換過。",
     "嘿嘿，換咗新衫啦，老公望多兩眼啦。"]));
-  preloadImages(); schedulePose();
+  setTimeout(preloadImages, 300); schedulePose(); // after currentSrc lands
   setTimeout(() => { outfitChanging = false; if (btn) btn.disabled = false; }, 900);
 }
 
@@ -769,7 +770,12 @@ function clearDialogue() {
   clearInterval(typeTimer); typeTimer = null;
   fullLine = ""; fullLineKind = "speech";
   const el = $("dialogue-text"); if (el) el.textContent = "";
-  const box = $("dialogue"); if (box) box.classList.remove("thought");
+  const box = $("dialogue");
+  if (box) {
+    box.classList.remove("thought");
+    const name = box.querySelector(".dialogue-name");
+    if (name) name.textContent = "__COMPANION_NAME__";
+  }
 }
 function sayLine(text, typewriter = true, kind = "speech") {
   // v59: collapsed dialogue ALWAYS shows the companion's latest line (chat, idle
@@ -931,7 +937,8 @@ function glDraw(now, dispL, dispR, squash, breathe) {
     }
     if (p >= 1) { glRelease(GL.cur); GL.cur = GL.next; GL.next = null; mix = 1; zoomA = 1; shiftA = 0;
       if (GL.pending) { const pd = GL.pending; GL.pending = null; currentSrc = pd.src;
-        GL.next = glUpload(pd.src, pd.img, 2); GL.mix = 0; GL.mixStart = now; GL.poseIn = pd.poseIn; } }
+        GL.next = glUpload(pd.src, pd.img, 2); GL.mix = 0; GL.mixStart = now; GL.poseIn = pd.poseIn;
+        mix = 0; if (pd.poseIn) { zoomB = 1.006; shiftB = .003; } } }
   }
   // v58 blink scheduler (blink-test2 timing: fixed 2800ms interval,
   // 130ms hold, dt*22 ease). All variants blink via own closed image;
@@ -1032,7 +1039,8 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!glInit()) return;
     const src = currentSrc;
     const img = await loadVariant(src);
-    if (!img || !GL.gl || src !== currentSrc) { glFallback(true); return; }
+    if (img && src !== currentSrc) { glShowInitial(); return; }
+    if (!img || !GL.gl) { glFallback(true); return; }
     GL.cur = glUpload(src, img, 0); GL.mix = 1; GL.ready = true;
     GL.blinkTex = null; GL.blinkKeyLoaded = null; GL.blinkLoadingKey = null; GL.blinkMix = 0; GL.blinkTarget = 0;
     glFallback(false); glResize(); glLoadBlink();
@@ -1808,13 +1816,13 @@ $("logout-btn").addEventListener("click", async () => {
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=98", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=99", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v98"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v99"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v98", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v99", "1"); } catch (e) {}
       location.reload();
     }
   });
