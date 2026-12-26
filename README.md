@@ -150,7 +150,12 @@ questionnaire, config format, asset specs and troubleshooting are in
    what each new feature still needs from the user — extra images/videos
    to generate, calibration, a choice the old version never asked,
    secrets/permissions or paid generation — ask only those questions in
-   the user's language, and do any agreed setup yourself. Reuse the same
+   the user's language, and do any agreed setup yourself. If a new
+   feature needs new images/videos and the user declines generating
+   them, re-confirm once warning that the feature then cannot be used;
+   if they still decline, automatically disable that feature (hidden,
+   untriggerable) instead of leaving it broken on missing media, and
+   record it so it can be enabled later once the media exists. Reuse the same
    Worker/D1/secrets/assets with additive-only schema changes, and verify
    conversation history, memory and media pool survived alongside the
    new features.

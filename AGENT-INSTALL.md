@@ -417,17 +417,33 @@ summary), media pool, assets, PIN and settings must all survive.
    more images of your companion. Shall I generate them (est. cost …)?"
    If they agree, carry out the setup yourself: generate, QA, batch
    direct-upload, calibrate, set config — then re-verify the feature.
-   If they decline or defer, leave the feature applied but on its
-   fallback (existing images/settings), tell them plainly what will not
-   work fully until the missing pieces are added, and do not roll back
-   the rest of the upgrade. If nothing is missing, ask nothing — just
-   report what is new and how to use it.
+   **If a new feature needs new images/videos generated for it and the
+   user declines that generation, do not accept the first "no" silently:
+   re-confirm once, in their language, warning plainly that without the
+   new media the related feature cannot be used and will be switched
+   off automatically** (e.g. "Without these N new images, feature X
+   cannot work at all, so I will disable it to avoid bugs. Are you sure
+   you don't want me to generate them?"). If they then agree, generate
+   as above. If they still decline after that warning, **automatically
+   disable that feature** — hide its button/entry point, turn off its
+   config flag / route, and make sure nothing in the UI or chat can
+   trigger it — rather than leaving it half-working on missing media,
+   which causes bugs (broken images, dead buttons, wrong clips). Record
+   it as disabled-pending-media in config/notes so a later update (or
+   the user changing their mind) can generate the media and re-enable
+   it; do not roll back the rest of the upgrade. For non-media missing
+   pieces (a choice, calibration with a safe default), a fallback on
+   existing settings is fine — say plainly what will not work fully.
+   If nothing is missing, ask nothing — just report what is new and
+   how to use it.
 8. **Verify preservation + new features together.** Counts after upgrade
    must be >= before (history, facts, summaries, pooled media, assets);
    PIN login still works; old conversation and memory drawer still show;
    chat replies in the right language/name; each new feature works on
-   the user's phone (not only in your sandbox), or its missing-input
-   fallback from step 7 behaves as described. Do not send test
+   the user's phone (not only in your sandbox); any feature disabled
+   in step 7 for declined media generation is fully
+   hidden/untriggerable, with no broken images or dead buttons left.
+   Do not send test
    messages into their real conversation or run /clear to "test" — use
    status/history reads and let the user try new features themselves.
 9. **If anything regresses, roll back, don't reinstall.** Redeploy the
