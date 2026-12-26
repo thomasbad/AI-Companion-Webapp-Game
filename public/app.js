@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v99";
+const APP_VERSION = "v100";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -287,12 +287,17 @@ function blinkVariantKey() {
   if (base === currentOutfit) return "main";
   if (currentOutfit !== "master" && base.startsWith(currentOutfit + "-"))
     return base.slice(currentOutfit.length + 1);
-  return base; // master variants: expr-*/pose-*
+  if (currentOutfit === "master" && /^(expr|pose)-/.test(base)) return base;
+  return null; // currentSrc belongs to another outfit (transition): no blink
 }
-const blinkKey = () => currentOutfit + "/" + blinkVariantKey();
+const blinkKey = () => {
+  const v = blinkVariantKey();
+  return v ? currentOutfit + "/" + v : null;
+};
 function blinkCalEye() {
   const oi = OUTFIT_NAMES.indexOf(currentOutfit);
-  const vi = BLINK_VARIANTS.indexOf(blinkVariantKey());
+  const vk = blinkVariantKey();
+  const vi = vk ? BLINK_VARIANTS.indexOf(vk) : -1;
   if (oi < 0 || vi < 0) return null;
   const c = BLINK_CAL_ROWS[oi][vi], e = BLINK_EYE_ROWS[oi][vi];
   return { cal: [1 + c[0] / 10000, 1 + c[1] / 10000, c[2] / 2, c[3] / 2],
@@ -300,6 +305,7 @@ function blinkCalEye() {
 }
 const closedSrc = () => {
   const v = blinkVariantKey();
+  if (!v) return null;
   if (v === "main") return `/assets/hi/${currentOutfit}-closed.webp`;
   return currentOutfit === "master"
     ? `/assets/hi/${v}-closed.webp`
@@ -402,6 +408,7 @@ function returnToNeutral(delay = POSE_HOLD_MS) {
   clearTimeout(poseReturnTimer);
   poseReturnTimer = setTimeout(() => {
     currentPose = null;
+    setEmotionLabel(currentEmotion);
     setExpression(currentEmotion); // emotion expression, then neutral outfit main
     scheduleEmotionReturn(currentEmotion);
     schedulePose();
@@ -606,13 +613,17 @@ function glRelease(slot) {
   GL.gl.deleteTexture(slot.imgTex); GL.gl.deleteTexture(slot.maskTex);
 }
 let currentSrc = MASTER, exprToken = 0;
+const blinkFailAt = new Map();
 async function glLoadBlink() {
   const key = blinkKey(), src = closedSrc();
+  if (!key || !src) return;
   if (GL.blinkKeyLoaded === key || GL.blinkLoadingKey === key) return;
+  if (Date.now() - (blinkFailAt.get(key) || 0) < 60000) return; // fail closed, no 404 loop
   GL.blinkLoadingKey = key;
   const img = await loadVariant(src);
   if (GL.blinkLoadingKey === key) GL.blinkLoadingKey = null;
-  if (!img || !GL.gl || GL.lost || key !== blinkKey()) return;
+  if (!img) { blinkFailAt.set(key, Date.now()); return; }
+  if (!GL.gl || GL.lost || key !== blinkKey()) return;
   if (GL.blinkTex) GL.gl.deleteTexture(GL.blinkTex);
   GL.blinkTex = glTexture(GL.gl, img, 4);
   GL.blinkKeyLoaded = key;
@@ -621,7 +632,7 @@ async function glShowInitial() {
   if (!glInit()) return;
   const src = currentSrc;
   const img = await loadVariant(src);
-  if (img && src !== currentSrc) { glShowInitial(); return; } // outfit changed mid-load: retry current
+  if (src !== currentSrc) { glShowInitial(); return; } // superseded: never hide working GL
   if (!img || !GL.gl || GL.lost) { glFallback(true); return; }
   GL.imgAspect = img.naturalWidth / img.naturalHeight;
   GL.cur = glUpload(src, img, 0); GL.next = null; GL.pending = null; GL.mix = 1; GL.ready = true;
@@ -651,7 +662,7 @@ function setExpressionSrc(src, poseIn, onFail) {
 }
 function preloadImages() {
   if (!GL.canvas || !GL.ready) glShowInitial(); else glResize();
-  for (const src of [MASTER, closedSrc(), ...Object.keys(EMOTION_EXPR).map(expressionSrc), ...poseSrcs()]) { const im=new Image(); im.decoding="async"; im.src=src; if(im.decode) im.decode().catch(()=>{}); }
+  for (const src of [MASTER, closedSrc(), ...Object.keys(EMOTION_EXPR).map(expressionSrc), ...poseSrcs()].filter(Boolean)) { const im=new Image(); im.decoding="async"; im.src=src; if(im.decode) im.decode().catch(()=>{}); }
   if (GL.ready && GL.blinkKeyLoaded !== blinkKey()) glLoadBlink();
 }
 function setExpression(emotion) { setExpressionSrc(expressionSrc(emotion)); }
@@ -1039,7 +1050,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!glInit()) return;
     const src = currentSrc;
     const img = await loadVariant(src);
-    if (img && src !== currentSrc) { glShowInitial(); return; }
+    if (src !== currentSrc) { glShowInitial(); return; }
     if (!img || !GL.gl) { glFallback(true); return; }
     GL.cur = glUpload(src, img, 0); GL.mix = 1; GL.ready = true;
     GL.blinkTex = null; GL.blinkKeyLoaded = null; GL.blinkLoadingKey = null; GL.blinkMix = 0; GL.blinkTarget = 0;
@@ -1816,13 +1827,13 @@ $("logout-btn").addEventListener("click", async () => {
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=99", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=100", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v99"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v100"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v99", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v100", "1"); } catch (e) {}
       location.reload();
     }
   });
