@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v104";
+const APP_VERSION = "v105";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -1840,6 +1840,28 @@ $("export-btn").addEventListener("click", async () => {
     if (truncated) toast("注意：匯出只包含頭 20000 則訊息，最新嘅對話未有包入去。", false);
   } catch { toast("匯出失敗。", false); }
 });
+$("import-btn").addEventListener("click", () => $("import-file").click());
+$("import-file").addEventListener("change", async (e) => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  if (file.size > 16777216) { toast("檔案太大，匯入唔到。", false); return; }
+  let data;
+  try { data = JSON.parse(await file.text()); }
+  catch { toast("呢個檔案唔係有效嘅 JSON。", false); return; }
+  const nMsg = Array.isArray(data?.messages) ? data.messages.length : 0;
+  const nFact = Array.isArray(data?.facts) ? data.facts.length : 0;
+  if (!nMsg && !nFact && !Array.isArray(data?.summaries)) {
+    toast("呢個檔案唔係匯出紀錄格式。", false); return;
+  }
+  if (!confirm(`匯入 ${nMsg} 則對話、${nFact} 條記憶？會同現有紀錄合併，重覆嘅會自動跳過，唔會刪除任何嘢。`)) return;
+  try {
+    const r = await api("/api/import", { method: "POST", body: JSON.stringify(data) });
+    closeDrawer();
+    await loadHistory().catch(() => {});
+    toast(`匯入完成：對話 ${r.importedMessages} 則、記憶 ${r.importedFacts} 條（跳過重覆／無效 ${r.skippedMessages + r.skippedFacts} 項）。`, false);
+  } catch { toast("匯入失敗，檢查檔案格式再試。", false); }
+});
 $("wipe-btn").addEventListener("click", async () => {
   if (!confirm("真係刪除全部對話、記憶同媒體池？冇得還原㗎。")) return;
   if (prompt("打 WIPE 確認刪除") !== "WIPE") return;
@@ -1865,13 +1887,13 @@ $("logout-btn").addEventListener("click", async () => {
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=104", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=105", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v104"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v105"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v104", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v105", "1"); } catch (e) {}
       location.reload();
     }
   });

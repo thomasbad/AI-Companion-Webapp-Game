@@ -51,7 +51,9 @@ mode examples of what the app looks like on your phone:
   explicit chat with free-model-first routing, toy
   buttons, dialogue/action-triggered POV sex-mode videos (all loop, with
   a recall gallery and a hide-chat toggle).
-- PIN login, export/wipe your data, bounded backend debug log
+- PIN login, export/import your records as JSON (import merges and
+  deduplicates, so re-importing the same file is a no-op), wipe your
+  data, bounded backend debug log
   (300 rows max, never logs chat text or secrets).
 - Cost: Cloudflare Workers + D1 free tier (US$0 at personal scale);
   chat via OpenRouter free models first with optional capped paid
@@ -108,7 +110,8 @@ OpenAI 相容供應商）。你的伴侶——名稱、性格、外貌、語言�
   按鈕、性愛模式與回想模式。秘密情人模式（只限成人）提供露骨對話（免費模型優先
   路由）、動作按鈕，以及由對話／動作觸發的 POV 性愛模式影片（全部循環
   播放，附回想畫廊與隱藏聊天欄按鈕）。
-- PIN 登入、匯出／清除資料、後端有限大小的除錯記錄（最多 300 行，
+- PIN 登入、以 JSON 匯出／匯入紀錄（匯入會合併並自動跳過重覆項目，
+  重覆匯入同一檔案不會產生副本）、清除資料、後端有限大小的除錯記錄（最多 300 行，
   永不記錄聊天內容或密鑰）。
 - 成本：Cloudflare Workers 與 D1 免費層（個人用量為 US$0）；對話預設
   以 OpenRouter 免費模型優先、可選設有上限的付費後備，亦可改連其他

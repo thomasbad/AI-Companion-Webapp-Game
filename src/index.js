@@ -20,7 +20,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 //   compatible endpoint, a self-hosted gateway, ...). The API key secret
 //   is CHAT_API_KEY (OPENROUTER_API_KEY is still accepted as a fallback
 //   so existing installations keep working unchanged).
-const WORKER_VERSION = "v104";
+const WORKER_VERSION = "v105";
 // Bounded debug log (ring buffer in D1): at most 300 rows, each detail
 // truncated to 500 chars, so the table stays under ~200KB forever.
 // Never log chat text, PINs, tokens, or API keys.
@@ -1437,6 +1437,121 @@ async function handleExport(env) {
   });
 }
 
+// Import is the mirror of handleExport: it accepts exactly the exported
+// shape ({messages, facts, summaries}) and merges it in, deduplicating so
+// re-importing the same file is a no-op. Media/delivery references cannot
+// be restored (export carries no media bytes) and are imported as null.
+// Summaries only import into an empty summaries table: an old backup's
+// rolling summary must never override the current one in the prompt.
+async function handleImport(env, body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return err("invalid import file");
+  }
+  for (const key of ["messages", "facts", "summaries"]) {
+    if (body[key] !== undefined && !Array.isArray(body[key])) {
+      return err(`invalid import file: ${key} must be an array`);
+    }
+  }
+  const inMessages = body.messages || [];
+  const inFacts = body.facts || [];
+  const inSummaries = body.summaries || [];
+  if (!inMessages.length && !inFacts.length && !inSummaries.length) {
+    return err("invalid import file: no records found");
+  }
+  if (inMessages.length > 20000 || inFacts.length > 500 || inSummaries.length > 100) {
+    return err("import file too large", 413);
+  }
+  const cleanDate = (v) => (typeof v === "string" && v.length <= 32
+    && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/.test(v)) ? v : null;
+  await bumpDataEpoch(env); // in-flight chat/summary must not interleave
+  const existing = await env.DB.prepare(
+    "SELECT id, role, text, emotion, client_id, created_at FROM messages",
+  ).all();
+  const byClient = new Map(); const byTuple = new Map();
+  for (const m of existing.results || []) {
+    if (m.client_id) byClient.set(m.client_id, m.id);
+    byTuple.set([m.role, m.text, m.created_at].join("\u0000"), m.id);
+  }
+  const idMap = new Map();
+  const toInsert = []; let skippedMessages = 0;
+  for (const m of inMessages) {
+    if (!m || typeof m !== "object" || !["user", "assistant"].includes(m.role)
+      || typeof m.text !== "string" || m.text.length > 8000) { skippedMessages++; continue; }
+    const clientId = (typeof m.client_id === "string" && m.client_id
+      && m.client_id.length <= 128) ? m.client_id : null;
+    const createdAt = cleanDate(m.created_at);
+    const dupeId = (clientId && byClient.get(clientId))
+      || byTuple.get([m.role, m.text, createdAt].join("\u0000"));
+    if (dupeId) {
+      if (Number.isInteger(m.id)) idMap.set(m.id, dupeId);
+      skippedMessages++; continue;
+    }
+    toInsert.push({
+      oldId: Number.isInteger(m.id) ? m.id : null, role: m.role, text: m.text,
+      emotion: (typeof m.emotion === "string" && m.emotion.length <= 32) ? m.emotion : null,
+      clientId, createdAt,
+    });
+    // Guard against duplicates inside the file itself.
+    if (clientId) byClient.set(clientId, -1);
+    byTuple.set([m.role, m.text, createdAt].join("\u0000"), -1);
+  }
+  let importedMessages = 0;
+  for (let i = 0; i < toInsert.length; i += 100) {
+    const chunk = toInsert.slice(i, i + 100);
+    const results = await env.DB.batch(chunk.map((m) => env.DB.prepare(
+      "INSERT OR IGNORE INTO messages (role, text, media_id, delivery_id, emotion, client_id, created_at) " +
+      "VALUES (?,?,NULL,NULL,?,?,COALESCE(?,datetime('now')))",
+    ).bind(m.role, m.text, m.emotion, m.clientId, m.createdAt)));
+    chunk.forEach((m, j) => {
+      const newId = results[j]?.meta?.last_row_id;
+      if (results[j]?.meta?.changes) {
+        importedMessages++;
+        if (m.oldId !== null && newId) idMap.set(m.oldId, newId);
+      } else skippedMessages++;
+    });
+  }
+  const existingFacts = await env.DB.prepare("SELECT text FROM facts").all();
+  const factTexts = new Set((existingFacts.results || []).map((f) => f.text));
+  let factCount = factTexts.size; let importedFacts = 0; let skippedFacts = 0;
+  const factInserts = [];
+  for (const f of inFacts) {
+    const text = (f && typeof f.text === "string")
+      ? f.text.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 500) : "";
+    if (!text || factTexts.has(text) || factCount >= 500) { skippedFacts++; continue; }
+    factTexts.add(text); factCount++;
+    factInserts.push(env.DB.prepare(
+      "INSERT INTO facts (text, source, created_at) VALUES (?,?,COALESCE(?,datetime('now')))",
+    ).bind(text, f.source === "auto" ? "auto" : "manual", cleanDate(f.created_at)));
+  }
+  for (let i = 0; i < factInserts.length; i += 100) {
+    await env.DB.batch(factInserts.slice(i, i + 100));
+    importedFacts += Math.min(100, factInserts.length - i);
+  }
+  let importedSummaries = 0; let skippedSummaries = 0;
+  const summaryCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM summaries").first();
+  if ((summaryCount?.n || 0) === 0 && inSummaries.length) {
+    const inserts = [];
+    for (const s of inSummaries) {
+      if (!s || typeof s.text !== "string" || !s.text || s.text.length > 4000) {
+        skippedSummaries++; continue;
+      }
+      inserts.push(env.DB.prepare(
+        "INSERT INTO summaries (text, up_to_message_id, created_at) VALUES (?,?,COALESCE(?,datetime('now')))",
+      ).bind(s.text, idMap.get(s.up_to_message_id) ?? null, cleanDate(s.created_at)));
+    }
+    if (inserts.length) {
+      await env.DB.batch(inserts);
+      importedSummaries = inserts.length;
+    }
+  } else skippedSummaries = inSummaries.length;
+  await logDebug(env, "info", "data.import",
+    `messages=${importedMessages}/${inMessages.length} facts=${importedFacts}/${inFacts.length} summaries=${importedSummaries}/${inSummaries.length}`);
+  return json({
+    ok: true, importedMessages, skippedMessages,
+    importedFacts, skippedFacts, importedSummaries, skippedSummaries,
+  });
+}
+
 async function handleClearChat(env) {
   const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first();
   await bumpDataEpoch(env); // in-flight chat/summary must not resurrect data
@@ -1692,7 +1807,8 @@ async function handleApi(request, env, url, ctx) {
   let jsonBody = null;
   if (method !== "GET" && method !== "DELETE") {
     if (!hasJsonContentType(request)) return err("json required", 415);
-    const parsed = await readJsonLimited(request, path === "/api/chat" ? 16384 : 2048);
+    const parsed = await readJsonLimited(request,
+      path === "/api/chat" ? 16384 : path === "/api/import" ? 16777216 : 2048);
     if (parsed.error) return err(parsed.error, parsed.status);
     jsonBody = parsed.value;
   }
@@ -1722,6 +1838,7 @@ async function handleApi(request, env, url, ctx) {
     return json({ ok: true });
   }
   if (path === "/api/export" && method === "GET") return handleExport(env);
+  if (path === "/api/import" && method === "POST") return handleImport(env, jsonBody);
   if (path === "/api/clear-chat" && method === "POST") return handleClearChat(env);
   if (path === "/api/wipe" && method === "POST") return handleWipe(request, env, jsonBody);
 

@@ -406,7 +406,9 @@ When stock runs out, no fake media is sent — top the pool up regularly.
 ## 9. Updating to a new version later
 
 Upgrades are in-place — never reinstall over the top. First export your
-data JSON from inside the app as a backup, keep your existing
+data JSON from inside the app as a backup (the import button in Settings
+accepts that same file back and merges it with deduplication; media pool
+files are not part of the export), keep your existing
 `config.json` and configured code, reuse the same Worker, D1, secrets and
 assets, and apply only the new code plus additive database changes.
 Conversation history, long-term memory, media pool and PIN all survive.

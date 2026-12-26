@@ -429,8 +429,9 @@ summary), media pool, assets, PIN and settings must all survive.
    just to upgrade.
 2. **Back up before touching anything.** Have the user export their data
    JSON from the app and keep it somewhere private (export covers messages,
-   facts and summaries only — it is a record, not a full restorable backup;
-   D1 Time Travel below is the real rollback); note the D1 Time Travel
+   facts and summaries only, and the in-app import button accepts exactly
+   that file back — merging with deduplication; media pool files are not
+   included, so D1 Time Travel below is still the real rollback); note the D1 Time Travel
    bookmark/time so the database can be restored to the pre-upgrade minute.
    Keep a copy of their current configured code + config.json (it holds
    their character, language, outfit list, blink/bust calibration and
