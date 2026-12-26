@@ -20,7 +20,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 //   compatible endpoint, a self-hosted gateway, ...). The API key secret
 //   is CHAT_API_KEY (OPENROUTER_API_KEY is still accepted as a fallback
 //   so existing installations keep working unchanged).
-const WORKER_VERSION = "v97";
+const WORKER_VERSION = "v98";
 // Bounded debug log (ring buffer in D1): at most 300 rows, each detail
 // truncated to 500 chars, so the table stays under ~200KB forever.
 // Never log chat text, PINs, tokens, or API keys.
@@ -760,6 +760,7 @@ async function deliverKind(env, kind, hkt) {
     kind === "selfie" ? SELFIE_CAPTIONS : VIDEO_CAPTIONS, `${kind}:${hkt.date}`,
   );
   let deliveryId = existing?.id || null;
+  try {
   if (existing) {
     const upd = await env.DB.prepare(
       "UPDATE deliveries SET media_id=?, status='delivered', seen=0 WHERE id=? AND status='missed'",
@@ -779,6 +780,11 @@ async function deliverKind(env, kind, hkt) {
       return false;
     }
     deliveryId = delivery.meta.last_row_id;
+  }
+  } catch (e) {
+    await env.DB.prepare("UPDATE media_pool SET status='pooled', used_at=NULL WHERE id=?")
+      .bind(media.id).run().catch(() => {});
+    throw e;
   }
   try {
     const msgIns = await env.DB.prepare(
@@ -808,11 +814,15 @@ async function deliverKind(env, kind, hkt) {
 async function runDeliveries(env, now = new Date()) {
   const hkt = hktParts(now);
   const due = timeMinutes(hkt.time, 0) >= timeMinutes(env.SELFIE_TIME);
-  if (boolVar(env, "DAILY_SELFIE_ENABLED") && due) await deliverKind(env, "selfie", hkt);
+  if (boolVar(env, "DAILY_SELFIE_ENABLED") && due) {
+    await deliverKind(env, "selfie", hkt).catch((e) =>
+      logDebug(env, "warn", "delivery.selfie.error", e.message));
+  }
   const videoDays = String(env.VIDEO_DAYS !== undefined ? env.VIDEO_DAYS : "3,6")
     .split(",").map((s) => parseInt(s.trim(), 10)).filter(Number.isFinite);
   if (boolVar(env, "WEEKLY_VIDEO_ENABLED") && videoDays.includes(hkt.weekday) && due) {
-    await deliverKind(env, "video", hkt);
+    await deliverKind(env, "video", hkt).catch((e) =>
+      logDebug(env, "warn", "delivery.video.error", e.message));
   }
 }
 
@@ -1018,6 +1028,7 @@ async function handleChat(request, env, body, ctx) {
     if (done) return replyResponse(done);
     return err("duplicate request still in progress, retry shortly", 409);
   }
+  try {
   if (!continueMode && !userMsgId) {
     try {
       const inserted = await env.DB.prepare(
@@ -1172,6 +1183,12 @@ async function handleChat(request, env, body, ctx) {
     mediaMessage, continued: continueMode,
     model: result.model, paid: result.paid,
   });
+  } catch (e) {
+    // Any post-claim throw must free the attempt so retry is not blocked
+    // for the stale-claim window.
+    await finishChatAttempt(env, attemptKey, attemptOwner, false);
+    throw e;
+  }
 }
 
 // ------------------------------------------------------------------- routes

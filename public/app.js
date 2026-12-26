@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v97";
+const APP_VERSION = "v98";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -354,11 +354,14 @@ function showLogin() {
   const status = $("status-box"); if (status) status.textContent = "";
   const toastEl = $("toast"); if (toastEl) toastEl.classList.add("hidden");
   lastFailed = null;
-  for (const id of ["recall-gallery","viewer","polaroid","drawer","drawer-backdrop","memory-page","history-sheet","history-backdrop","settings-sheet"]) {
+  for (const id of ["recall-gallery","viewer","polaroid","drawer","drawer-backdrop","memory-page","history-backdrop","settings-sheet"]) {
     const el = $(id); if (el) el.classList.add("hidden");
   }
+  const hs = $("history-sheet");
+  if (hs) { hs.classList.remove("open"); hs.setAttribute("aria-hidden", "true"); }
+  $("app").classList.remove("history-open");
   const tl = $("timeline"); if (tl) tl.innerHTML = "";
-  const dlg = $("dialogue-text"); if (dlg) dlg.textContent = "";
+  if (typeof clearDialogue === "function") clearDialogue();
   const lul = $("last-user-line"); if (lul) { lul.textContent = ""; lul.classList.add("hidden"); }
   const badge = $("unread-badge"); if (badge) { badge.textContent = "0"; badge.classList.add("hidden"); }
   if (typeof cancelPolaroids === "function") cancelPolaroids();
@@ -616,15 +619,18 @@ async function glLoadBlink() {
 }
 async function glShowInitial() {
   if (!glInit()) return;
-  const img = await loadVariant(currentSrc);
-  if (!img || !GL.gl || GL.lost) { glFallback(true); return; }
+  const src = currentSrc;
+  const img = await loadVariant(src);
+  if (!img || !GL.gl || GL.lost || src !== currentSrc) { glFallback(true); return; }
   GL.imgAspect = img.naturalWidth / img.naturalHeight;
-  GL.cur = glUpload(currentSrc, img, 0); GL.next = null; GL.mix = 1; GL.ready = true;
+  GL.cur = glUpload(src, img, 0); GL.next = null; GL.pending = null; GL.mix = 1; GL.ready = true;
   glFallback(false); glResize(); glLoadBlink();
 }
 function setExpressionSrc(src, poseIn, onFail) {
   if (!poseIn) currentPose = null;
-  if (src === currentSrc && !GL.next) { exprToken += 1; return; }
+  if (src === currentSrc && !GL.next && (!GL.ready || GL.cur?.src === src)) {
+    exprToken += 1; GL.pending = null; return;
+  }
   const token = ++exprToken;
   GL.blinkTarget = 0; GL.blinkMix = 0; // variant change: no blink residue over expr/pose
   loadVariant(src).then((img) => {
@@ -716,7 +722,9 @@ async function changeOutfit() {
     next = OUTFIT_NAMES[Math.floor(Math.random() * OUTFIT_NAMES.length)];
   // Commit outfit state only if its main image actually loads, so an
   // incomplete install cannot desync blink/pose paths from the display.
-  const mainImg = await loadVariant(outfitSrc(next));
+  const targetSrc = (() => { const keep = currentOutfit; currentOutfit = next;
+    const s = expressionSrc(currentEmotion); currentOutfit = keep; return s; })();
+  const mainImg = await loadVariant(targetSrc) || await loadVariant(outfitSrc(next));
   if (!mainImg) {
     outfitChanging = false; if (btn) btn.disabled = false;
     toast("呢套衫嘅圖片未安裝好，換唔到。", false);
@@ -728,8 +736,10 @@ async function changeOutfit() {
     JSON.stringify({ date: new Date().toDateString(), name: next })); } catch (e) {}
   cancelVisualTimers(); clearTimeout(poseTimer);
   visualBusy = false; visualLockUntil = 0; pendingVisual = null; // v87: cancelled unlock timer left taps queued forever
-  GL.blinkMix = 0; GL.blinkTarget = 0; GL.blinkKeyLoaded = null;
-  setExpression(currentEmotion); scheduleEmotionReturn(currentEmotion);
+  GL.blinkMix = 0; GL.blinkTarget = 0; GL.blinkKeyLoaded = null; GL.pending = null;
+  setExpressionSrc(expressionSrc(currentEmotion), false,
+    () => setExpressionSrc(outfitSrc(next)));
+  scheduleEmotionReturn(currentEmotion);
   chestImpulse(.8);
   burst(innerWidth / 2, innerHeight * .42, ["♥","♡","✦"], 8);
   sayLine(pick(["老公，呢套好唔好睇呀？特登換俾你睇㗎。",
@@ -755,6 +765,12 @@ function hasAction(text) { return /\*{1,2}[^*]+\*{1,2}/.test(text || ""); }
 
 /* ---------- dialogue typewriter ---------- */
 let typeTimer = null, fullLine = "", fullLineKind = "speech", lastReplyAt = 0;
+function clearDialogue() {
+  clearInterval(typeTimer); typeTimer = null;
+  fullLine = ""; fullLineKind = "speech";
+  const el = $("dialogue-text"); if (el) el.textContent = "";
+  const box = $("dialogue"); if (box) box.classList.remove("thought");
+}
 function sayLine(text, typewriter = true, kind = "speech") {
   // v59: collapsed dialogue ALWAYS shows the companion's latest line (chat, idle
   // self-talk, toy/tap reactions). kind "thought" = self-talk styling.
@@ -914,7 +930,7 @@ function glDraw(now, dispL, dispR, squash, breathe) {
       zoomA = 1 - .003 * mix; shiftA = .001 + .001 * mix;
     }
     if (p >= 1) { glRelease(GL.cur); GL.cur = GL.next; GL.next = null; mix = 1; zoomA = 1; shiftA = 0;
-      if (GL.pending) { const pd = GL.pending; GL.pending = null;
+      if (GL.pending) { const pd = GL.pending; GL.pending = null; currentSrc = pd.src;
         GL.next = glUpload(pd.src, pd.img, 2); GL.mix = 0; GL.mixStart = now; GL.poseIn = pd.poseIn; } }
   }
   // v58 blink scheduler (blink-test2 timing: fixed 2800ms interval,
@@ -1009,14 +1025,15 @@ requestAnimationFrame(chestLoop);
 document.addEventListener("DOMContentLoaded", () => {
   const canvas = $("char-gl"); if (!canvas) return;
   canvas.addEventListener("webglcontextlost", (e) => {
-    e.preventDefault(); GL.lost = true; GL.ready = false; glFallback(true);
+    e.preventDefault(); GL.lost = true; GL.ready = false; GL.pending = null; glFallback(true);
   });
   canvas.addEventListener("webglcontextrestored", async () => {
-    GL.lost = false; GL.cur = null; GL.next = null;
+    GL.lost = false; GL.cur = null; GL.next = null; GL.pending = null;
     if (!glInit()) return;
-    const img = await loadVariant(currentSrc);
-    if (!img || !GL.gl) { glFallback(true); return; }
-    GL.cur = glUpload(currentSrc, img, 0); GL.mix = 1; GL.ready = true;
+    const src = currentSrc;
+    const img = await loadVariant(src);
+    if (!img || !GL.gl || src !== currentSrc) { glFallback(true); return; }
+    GL.cur = glUpload(src, img, 0); GL.mix = 1; GL.ready = true;
     GL.blinkTex = null; GL.blinkKeyLoaded = null; GL.blinkLoadingKey = null; GL.blinkMix = 0; GL.blinkTarget = 0;
     glFallback(false); glResize(); glLoadBlink();
   });
@@ -1067,6 +1084,7 @@ document.addEventListener("visibilitychange", () => {
 /* ---------- history sheet ---------- */
 function openHistory() {
   $("app").classList.add("history-open"); // v59: composer rises into expanded view
+  $("history-sheet").classList.remove("hidden");
   $("history-sheet").classList.add("open");
   $("history-sheet").setAttribute("aria-hidden", "false");
   $("history-backdrop").classList.remove("hidden");
@@ -1329,6 +1347,7 @@ async function loadHistoryInner() {
   setEmotion(lastEmotion, 0, true);
   setLastUserLine(lastUser ? lastUser.text : "");
   if (lastCompanion && lastCompanion.text) sayLine(lastCompanion.text, false);
+  else clearDialogue();
   const badge = $("unread-badge");
   badge.textContent = data.unread;
   badge.classList.toggle("hidden", !data.unread);
@@ -1789,13 +1808,13 @@ $("logout-btn").addEventListener("click", async () => {
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=97", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=98", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v97"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v98"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v97", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v98", "1"); } catch (e) {}
       location.reload();
     }
   });
