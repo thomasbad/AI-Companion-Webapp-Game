@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v103";
+const APP_VERSION = "v104";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -610,14 +610,16 @@ function loadVariant(src) {
   if (imgCache.has(src)) { const hit = imgCache.get(src); imgCache.delete(src); imgCache.set(src, hit); return hit; }
   if (!imgCache.has(src)) {
     while (imgCache.size >= 40) imgCache.delete(imgCache.keys().next().value);
-    imgCache.set(src, new Promise((res) => {
+    const p = new Promise((res) => {
       const im = new Image(); im.decoding = "async";
-      const timer = setTimeout(() => { imgCache.delete(src); res(null); }, 15000);
+      const drop = () => { if (imgCache.get(src) === p) imgCache.delete(src); };
+      const timer = setTimeout(() => { im.onload = im.onerror = null; drop(); res(null); }, 15000);
       im.onload = () => { clearTimeout(timer); res(im); };
-      im.onerror = () => { clearTimeout(timer); imgCache.delete(src); res(null); };
+      im.onerror = () => { clearTimeout(timer); drop(); res(null); };
       im.src = src;
       if (im.decode) im.decode().then(() => { clearTimeout(timer); res(im); }).catch(() => {});
-    }));
+    });
+    imgCache.set(src, p);
   }
   return imgCache.get(src);
 }
@@ -1863,13 +1865,13 @@ $("logout-btn").addEventListener("click", async () => {
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=103", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=104", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v103"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v104"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v103", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v104", "1"); } catch (e) {}
       location.reload();
     }
   });
