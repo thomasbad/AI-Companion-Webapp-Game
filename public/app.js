@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v100";
+const APP_VERSION = "v101";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -331,7 +331,7 @@ const IDLE_LINES = ["老公……你仲喺度嗎？人哋悶呀。","主人唔�
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-{ const fb = $("char-fallback"); if (fb) fb.src = MASTER; }
+{ const fb = $("char-fallback"); if (fb && !fb.getAttribute("src")) fb.src = "/assets/master.webp"; }
 // Login images stay on the public master asset: daily outfit mains are
 // login-protected, so pointing the PIN page at them would 401 logged out.
 let lastFailed = null, sending = false;
@@ -373,7 +373,12 @@ function showLogin() {
   if (typeof cancelPolaroids === "function") cancelPolaroids();
   $("login").classList.remove("hidden"); $("app").classList.add("hidden");
 }
-function showApp() { $("login").classList.add("hidden"); $("app").classList.remove("hidden"); preloadImages(); noteActivity(); }
+function showApp() {
+  $("login").classList.add("hidden"); $("app").classList.remove("hidden");
+  const fb = $("char-fallback");
+  if (fb && (!fb.complete || !fb.naturalWidth)) { fb.removeAttribute("src"); fb.src = currentSrc; }
+  preloadImages(); noteActivity();
+}
 
 /* ---------- expression crossfade ---------- */
 let currentPose = null, poseTimer = null;
@@ -628,20 +633,34 @@ async function glLoadBlink() {
   GL.blinkTex = glTexture(GL.gl, img, 4);
   GL.blinkKeyLoaded = key;
 }
-async function glShowInitial() {
-  if (!glInit()) return;
-  const src = currentSrc;
-  const img = await loadVariant(src);
-  if (src !== currentSrc) { glShowInitial(); return; } // superseded: never hide working GL
-  if (!img || !GL.gl || GL.lost) { glFallback(true); return; }
-  GL.imgAspect = img.naturalWidth / img.naturalHeight;
-  GL.cur = glUpload(src, img, 0); GL.next = null; GL.pending = null; GL.mix = 1; GL.ready = true;
-  glFallback(false); glResize(); glLoadBlink();
+let glInitialPromise = null;
+function glShowInitial() {
+  if (glInitialPromise) return glInitialPromise;
+  glInitialPromise = (async () => {
+    try {
+      if (!glInit()) return;
+      const src = currentSrc;
+      const img = await loadVariant(src);
+      if (src !== currentSrc) { glInitialPromise = null; return glShowInitial(); }
+      if (!img || !GL.gl || GL.lost) { glFallback(true); return; }
+      GL.imgAspect = img.naturalWidth / img.naturalHeight;
+      if (GL.cur) glRelease(GL.cur);
+      if (GL.next) glRelease(GL.next);
+      GL.cur = glUpload(src, img, 0); GL.next = null; GL.pending = null; GL.mix = 1; GL.ready = true;
+      GL.blinkTex = null; GL.blinkKeyLoaded = null; GL.blinkLoadingKey = null;
+      GL.blinkMix = 0; GL.blinkTarget = 0;
+      glFallback(false); glResize(); glLoadBlink();
+    } finally { glInitialPromise = null; }
+  })();
+  return glInitialPromise;
 }
 function setExpressionSrc(src, poseIn, onFail) {
   if (!poseIn) currentPose = null;
   if (src === currentSrc && !GL.next && (!GL.ready || GL.cur?.src === src)) {
-    exprToken += 1; GL.pending = null; return;
+    exprToken += 1; GL.pending = null;
+    if (!GL.ready) { const fb = $("char-fallback");
+      if (fb && (!fb.complete || !fb.naturalWidth)) { fb.removeAttribute("src"); fb.src = src; } }
+    return;
   }
   const token = ++exprToken;
   GL.blinkTarget = 0; GL.blinkMix = 0; // variant change: no blink residue over expr/pose
@@ -747,6 +766,7 @@ async function changeOutfit() {
   try { localStorage.setItem("companion-outfit-override",
     JSON.stringify({ date: new Date().toDateString(), name: next })); } catch (e) {}
   cancelVisualTimers(); clearTimeout(poseTimer);
+  setEmotionLabel(currentEmotion);
   visualBusy = false; visualLockUntil = 0; pendingVisual = null; // v87: cancelled unlock timer left taps queued forever
   GL.blinkMix = 0; GL.blinkTarget = 0; GL.blinkKeyLoaded = null; GL.pending = null;
   setExpressionSrc(expressionSrc(currentEmotion), false,
@@ -1047,6 +1067,8 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   canvas.addEventListener("webglcontextrestored", async () => {
     GL.lost = false; GL.cur = null; GL.next = null; GL.pending = null;
+    GL.blinkTex = null; GL.blinkKeyLoaded = null; GL.blinkLoadingKey = null;
+    GL.blinkMix = 0; GL.blinkTarget = 0;
     if (!glInit()) return;
     const src = currentSrc;
     const img = await loadVariant(src);
@@ -1827,13 +1849,13 @@ $("logout-btn").addEventListener("click", async () => {
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=100", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=101", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v100"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v101"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v100", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v101", "1"); } catch (e) {}
       location.reload();
     }
   });
