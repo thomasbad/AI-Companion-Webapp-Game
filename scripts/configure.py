@@ -17,6 +17,7 @@ cfg_path = ROOT / "config.json"
 if not cfg_path.exists():
     sys.exit("config.json not found - copy config.example.json and fill it first")
 cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+assert isinstance(cfg, dict), "config.json must be a JSON object"
 
 mode = str(cfg.get("mode", "sfw")).lower()
 assert mode in ("sfw", "nsfw"), "mode must be 'sfw' or 'nsfw'"
@@ -131,6 +132,8 @@ if isinstance(_plan, dict) and _plan.get("extra_outfits") is not None:
     assert _plan["extra_outfits"] == len(outfits) - 1, \
         "asset_plan.extra_outfits does not match outfits list length - 1"
 assert len(set(outfits)) == len(outfits), "outfits must not contain duplicates"
+assert len(outfits) <= 57, "too many outfits: assets table cap allows at most 57 outfits with full variants"
+assert len(cfg["system_prompt"]) <= 20000, "system_prompt too long (max 20000 chars)"
 _variants_all = ["expr-happy","expr-teasing","expr-shy","expr-pout","expr-love","expr-sleepy",
                  "pose-lean","pose-hair","pose-kneel","pose-side","pose-lie","pose-stretch"]
 _stems = []
@@ -530,5 +533,10 @@ WEEKLY_VIDEO_ENABLED = {json.dumps("0" if cfg.get('weekly_video_enabled') is Fal
 SFW_PAID_FALLBACK = {json.dumps("1" if cfg.get('sfw_paid_fallback') else "0")}
 ''', encoding="utf-8")
 
+for _f in ("public/app.js","public/index.html","src/index.js"):
+    _t=(ROOT/_f).read_text()
+    assert "__COMPANION_NAME__" not in _t and "__LANG_TAG__" not in _t and "__TIMEZONE__" not in _t, f"unresolved placeholder in {_f}"
+_app=(ROOT/"public/app.js").read_text()
+assert ("const ADULT_MODE = false;" in _app) == (mode=="sfw"), "ADULT_MODE postcondition failed"
 print(f"Configured '{name}' ({app_name}), mode={mode}, outfits={outfits}, "
       f"sex_mode={bool(cfg.get('sex_mode_enabled'))}. Next: AGENT-INSTALL.md step 6 (assets) then deploy.")

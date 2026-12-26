@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v106";
+const APP_VERSION = "v107";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -340,7 +340,7 @@ const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
   } }
 // Login images stay on the public master asset: daily outfit mains are
 // login-protected, so pointing the PIN page at them would 401 logged out.
-let lastFailed = null, sending = false;
+let lastFailed = null, sending = false, authGeneration = 0;
 let currentEmotion = "neutral", exprTimer = null, idleTimer = null, lastActivity = Date.now();
 let emotionReturnTimer = null;
 
@@ -358,7 +358,7 @@ async function api(path, options = {}) {
     return data;
   } finally { clearTimeout(timer); }
 }
-function showLogin() {
+function showLogin() { authGeneration++;
   document.querySelectorAll("video").forEach((v) => { try { v.pause(); v.removeAttribute("src"); v.load(); } catch (e) {} });
   if (typeof setSexMode === "function") { try { setSexMode(null); } catch (e) {} }
   const comp = $("composer-input"); if (comp) comp.value = "";
@@ -1611,8 +1611,8 @@ async function sendMessage(text, clientId, continueMode = false) {
   sceneEl.classList.add("thinking");
   $("typing").classList.remove("hidden");
   try {
-    const data = await api("/api/chat", { method: "POST", timeoutMs: 240000, body: JSON.stringify(continueMode ? { continue: true, clientId } : { text, clientId }) });
-    lastFailed = null; $("toast").classList.add("hidden");
+    const gen = authGeneration; const data = await api("/api/chat", { method: "POST", timeoutMs: 240000, body: JSON.stringify(continueMode ? { continue: true, clientId } : { text, clientId }) });
+    if (gen !== authGeneration) return; lastFailed = null; $("toast").classList.add("hidden");
     renderMessage(data.reply);
     const emo = (data.reply.emotion && data.reply.emotion !== "neutral")
       ? data.reply.emotion : inferEmotion(`${continueMode ? "" : text} ${data.reply.text || ""}`);
@@ -1836,8 +1836,8 @@ $("export-btn").addEventListener("click", async () => {
     try { truncated = !!JSON.parse(await blob.text()).messages_truncated; } catch {}
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = "companion-export.json"; a.click();
-    URL.revokeObjectURL(a.href);
-    if (truncated) toast("注意：匯出只包含頭 20000 則訊息，最新嘅對話未有包入去。", false);
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    if (truncated) toast("注意：匯出只包含最新 20000 則訊息，較舊對話未有包入去；媒體檔案本身亦唔包。", false);
   } catch { toast("匯出失敗。", false); }
 });
 $("import-btn").addEventListener("click", () => $("import-file").click());
@@ -1846,22 +1846,22 @@ $("import-file").addEventListener("change", async (e) => {
   const file = e.target.files && e.target.files[0];
   e.target.value = "";
   if (!file) return;
-  if (file.size > 16777216) { toast("檔案太大，匯入唔到。", false); return; }
+  if (file.size > 67108864) { toast("檔案太大，匯入唔到。", false); return; }
   let data;
   try { data = JSON.parse(await file.text()); }
   catch { toast("呢個檔案唔係有效嘅 JSON。", false); return; }
   const nMsg = Array.isArray(data?.messages) ? data.messages.length : 0;
-  const nFact = Array.isArray(data?.facts) ? data.facts.length : 0;
+  const nFact = Array.isArray(data?.facts) ? data.facts.length : 0; const nSum = Array.isArray(data?.summaries) ? data.summaries.length : 0;
   if (!nMsg && !nFact && !Array.isArray(data?.summaries)) {
     toast("呢個檔案唔係匯出紀錄格式。", false); return;
   }
-  if (!confirm(`匯入 ${nMsg} 則對話、${nFact} 條記憶？會同現有紀錄合併，重覆嘅會自動跳過，唔會刪除任何嘢。`)) return;
+  if (!confirm(`匯入 ${nMsg} 則對話、${nFact} 條記憶、${nSum} 份摘要？會同現有紀錄合併，重覆嘅會自動跳過，唔會刪除任何嘢。`)) return;
   $("import-btn").disabled = true;
   try {
     const r = await api("/api/import", { method: "POST", body: JSON.stringify(data), timeoutMs: 240000 });
     closeDrawer();
     await loadHistory().catch(() => {});
-    toast(`匯入完成：對話 ${r.importedMessages} 則、記憶 ${r.importedFacts} 條（跳過重覆／無效 ${r.skippedMessages + r.skippedFacts} 項）。`, false);
+    toast(`匯入完成：對話 ${r.importedMessages} 則、記憶 ${r.importedFacts} 條、摘要 ${r.importedSummaries || 0} 份（跳過重覆／無效 ${r.skippedMessages + r.skippedFacts} 項）。`, false);
   } catch { toast("匯入失敗，檢查檔案格式再試。", false); }
   finally { $("import-btn").disabled = false; }
 });
@@ -1893,10 +1893,10 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js?v=105", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v106"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v107"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v106", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v107", "1"); } catch (e) {}
       location.reload();
     }
   });

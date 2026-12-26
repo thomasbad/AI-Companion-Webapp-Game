@@ -76,8 +76,8 @@ def main():
             print(f"SKIP {f.name}: {kind} needs {'/'.join(sorted(_exts))}"); failed += 1; continue
         if f.stat().st_size == 0:
             print(f"SKIP {f.name}: empty file"); failed += 1; continue
-        if f.stat().st_size >= 700000:
-            print(f"SKIP {f.name}: >=700KB, compress first"); failed += 1; continue
+        if f.stat().st_size > 700000:
+            print(f"SKIP {f.name}: >700KB, compress first"); failed += 1; continue
         status, text = upload(kind, f, variety_for(f))
         print(f"{f.name}: HTTP {status} {text[:120]}")
         # 409 = identical file already pooled; re-running is idempotent.

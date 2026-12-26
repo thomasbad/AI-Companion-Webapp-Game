@@ -22,7 +22,7 @@ from pathlib import Path
 
 BASE = os.environ.get("COMPANION_URL", "").rstrip("/")
 TOKEN = os.environ.get("UPLOAD_TOKEN", "")
-EXTS = {".webp", ".png", ".jpg", ".mp4"}
+EXTS = {".webp", ".png", ".jpg", ".jpeg", ".mp4"}
 CHUNK = 600_000  # base64 chars per request, under the 900k endpoint cap
 
 if not BASE or not TOKEN:
@@ -37,8 +37,9 @@ def served_path(path):
         # Last occurrence: the kit may itself live under a folder named public.
         idx = len(parts) - 1 - parts[::-1].index("public")
         rel = Path(*parts[idx + 1:])
-        return "/" + rel.with_suffix(rel.suffix.lower()).as_posix()
-    return "/assets/" + path.name.lower()
+        suf = ".jpg" if rel.suffix.lower()==".jpeg" else rel.suffix.lower()
+        return "/" + rel.with_suffix(suf).as_posix()
+    name=path.name.lower(); return "/assets/" + (name[:-5]+".jpg" if name.endswith(".jpeg") else name)
 
 def post(payload, endpoint="/api/asset-upload"):
     req = urllib.request.Request(
@@ -82,7 +83,7 @@ def upload(path):
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
-    files = []
+    files = []; skipped = 0
     for arg in sys.argv[1:]:
         p = Path(arg)
         if p.is_dir():
@@ -91,7 +92,7 @@ def main():
         elif p.is_file() and p.suffix.lower() in EXTS:
             files.append(p)
         else:
-            print(f"SKIP {arg}: not a supported file/dir")
+            print(f"SKIP {arg}: not a supported file/dir"); skipped += 1
     if not files:
         sys.exit("no supported asset files found")
     seen = {}
@@ -106,7 +107,7 @@ def main():
         print(f"{target}: HTTP {status} {text[:120]}")
         failed += status != 200
     print(f"done: {len(files) - failed}/{len(files)} uploaded")
-    sys.exit(1 if failed else 0)
+    sys.exit(1 if failed or skipped else 0)
 
 if __name__ == "__main__":
     main()

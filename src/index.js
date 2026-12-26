@@ -20,7 +20,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 //   compatible endpoint, a self-hosted gateway, ...). The API key secret
 //   is CHAT_API_KEY (OPENROUTER_API_KEY is still accepted as a fallback
 //   so existing installations keep working unchanged).
-const WORKER_VERSION = "v106";
+const WORKER_VERSION = "v107";
 // Bounded debug log (ring buffer in D1): at most 300 rows, each detail
 // truncated to 500 chars, so the table stays under ~200KB forever.
 // Never log chat text, PINs, tokens, or API keys.
@@ -329,7 +329,7 @@ function intVar(env, name, fallback) {
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 function isSfw(env) {
-  return String(env.CONTENT_MODE || "").trim().toLowerCase() === "sfw";
+  return String(env.CONTENT_MODE || "").trim().toLowerCase() !== "nsfw";
 }
 function boolVar(env, name, fallback = true) {
   const v = String(env[name] ?? "").trim().toLowerCase();
@@ -503,7 +503,7 @@ function chatProvider(env) {
     apiKey: env.CHAT_API_KEY || (provider === "openrouter" ? env.OPENROUTER_API_KEY : "") || "" };
 }
 
-async function callChatModel(env, model, messages, maxTokens = 500) {
+async function callChatModel(env, model, messages, maxTokens = 500, deadline = Date.now() + 180000) {
   const { provider, baseUrl, apiKey } = chatProvider(env);
   if (!baseUrl) throw new Error("CHAT_BASE_URL not configured");
   if (!baseUrl.startsWith("https://")) throw new Error("CHAT_BASE_URL must be https://");
@@ -531,7 +531,7 @@ async function callChatModel(env, model, messages, maxTokens = 500) {
   if (provider === "openrouter") body.provider = { sort: "throughput" };
   const post = (payload) => fetch(`${baseUrl}/chat/completions`, {
     method: "POST", headers, body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(25000),
+    signal: AbortSignal.timeout(Math.max(1000, Math.min(25000, deadline - Date.now()))),
   });
   let res = await post(body);
   if (!res.ok && (res.status === 400 || res.status === 422)) {
@@ -585,6 +585,7 @@ async function recordUsage(env, hkt, model, paid, usage) {
 //   roughly US$0.0004; caps 50/day + 500/month bound spend near US$0.20/month.
 // - Summaries never spend paid credit (opts.allowPaid === false).
 async function callWithRouting(env, messages, maxTokens = 500, opts = {}) {
+  const deadline = Date.now() + 180000;
   const hkt = hktParts();
   const freeModels = String(env.PRIMARY_MODELS || env.FREE_MODELS || env.FREE_MODEL ||
     "particle-ai/particle-1:free,openrouter/free,google/gemma-4-26b-a4b-it:free,z-ai/glm-5.3:free,nvidia/nemotron-3.5-lightning:free")
@@ -602,7 +603,7 @@ async function callWithRouting(env, messages, maxTokens = 500, opts = {}) {
     for (const freeModel of models) {
       const started = Date.now();
       try {
-        const r = await callChatModel(env, freeModel, messages, maxTokens);
+        const r = await callChatModel(env, freeModel, messages, maxTokens, deadline);
         if (r.text && !looksLikeRefusal(r.text)) {
           await recordUsage(env, hkt, r.model, false, r.usage).catch(() => {});
           await logDebug(env, "info", "model.free.ok",
@@ -832,14 +833,16 @@ function parseStructuredReply(raw) {
   let text = raw;
   let emotion = "neutral";
   let fact = null;
-  const emotionMatch = text.match(/\[emotion:([a-z]+)\]\s*$/i);
+  let emotionMatch;
+  while ((emotionMatch = text.match(/\[(emotion|fact):([^\]]+)\]\s*$/i))) { if (emotionMatch[1].toLowerCase()==="emotion" && EMOTIONS.includes(emotionMatch[2].toLowerCase())) emotion=emotionMatch[2].toLowerCase(); if (emotionMatch[1].toLowerCase()==="fact") fact=sanitizeMemoryText(emotionMatch[2])||fact; text=text.slice(0,emotionMatch.index).trim(); }
+  emotionMatch = null;
   if (emotionMatch) {
     if (EMOTIONS.includes(emotionMatch[1].toLowerCase())) {
       emotion = emotionMatch[1].toLowerCase();
     }
     text = text.slice(0, emotionMatch.index).trim();
   }
-  const factMatch = text.match(/\[fact:([^\]]+)\]\s*$/i);
+  const factMatch = null;
   if (factMatch) {
     fact = sanitizeMemoryText(factMatch[1]) || null;
     text = text.slice(0, factMatch.index).trim();
@@ -903,7 +906,7 @@ async function maybeSummarize(env) {
     const countRow = await env.DB.prepare(
       "SELECT COUNT(*) AS c, MAX(id) AS max_id FROM messages WHERE role='user'",
     ).first();
-    if (!countRow || countRow.c === 0 || countRow.c % 20 !== 0) return;
+    if (!countRow || countRow.c < 20) return;
     const recent = await env.DB.prepare(
       "SELECT role, text FROM messages WHERE text != '' ORDER BY created_at DESC, id DESC LIMIT 40",
     ).all();
@@ -914,6 +917,7 @@ async function maybeSummarize(env) {
       "SELECT text, up_to_message_id FROM summaries ORDER BY created_at DESC, id DESC LIMIT 1",
     ).first();
     if (prev && prev.up_to_message_id >= countRow.max_id) return;
+    if (prev && countRow.c % 20 !== 0 && (countRow.max_id - (prev.up_to_message_id || 0)) < 20) return;
     const r = await callWithRouting(env, [
       {
         role: "system",
@@ -1407,7 +1411,7 @@ async function handleMediaUpload(request, env) {
   const key = `${kind}/${Date.now()}-${crypto.randomUUID()}`;
   const contentType = sniffedType;
   const inserted = await env.DB.prepare(
-    "INSERT INTO media_pool (kind, r2_key, content_type, status, variety, content_hash, data) VALUES (?,?,?,'pooled',?,?,?)",
+    "INSERT OR IGNORE INTO media_pool (kind, r2_key, content_type, status, variety, content_hash, data) VALUES (?,?,?,'pooled',?,?,?)",
   ).bind(kind, key, contentType, variety, contentHash, bytesToBase64(bytes)).run();
   await logDebug(env, "info", "media.upload", `kind=${kind} id=${inserted.meta.last_row_id} bytes=${bytes.byteLength}`);
   return json({ id: inserted.meta.last_row_id, kind, status: "pooled" }, 201);
@@ -1416,7 +1420,7 @@ async function handleMediaUpload(request, env) {
 async function handleExport(env) {
   const totalRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first().catch(() => null);
   const [messages, facts, summaries] = await Promise.all([
-    env.DB.prepare("SELECT id, role, text, media_id, delivery_id, emotion, client_id, created_at FROM messages ORDER BY created_at ASC, id ASC LIMIT 20000").all(),
+    env.DB.prepare("SELECT id, role, text, media_id, delivery_id, emotion, client_id, created_at FROM messages ORDER BY created_at DESC, id DESC LIMIT 20000").all(),
     env.DB.prepare("SELECT id, text, source, created_at FROM facts ORDER BY created_at ASC, id ASC").all(),
     env.DB.prepare("SELECT id, text, up_to_message_id, created_at FROM summaries ORDER BY created_at ASC, id ASC").all(),
   ]);
@@ -1424,10 +1428,10 @@ async function handleExport(env) {
     exported_at: new Date().toISOString(),
     messages_total: totalRow?.n ?? (messages.results || []).length,
     messages_truncated: (totalRow?.n ?? 0) > (messages.results || []).length,
-    messages: messages.results || [],
+    messages: (messages.results || []).reverse(),
     facts: facts.results || [],
     summaries: summaries.results || [],
-  }, null, 2), {
+  }), {
     headers: {
       "content-type": "application/json; charset=utf-8",
       "content-disposition": 'attachment; filename="companion-export.json"',
@@ -1477,21 +1481,25 @@ async function handleImport(env, body) {
   const existing = await env.DB.prepare(
     "SELECT id, role, text, emotion, client_id, created_at FROM messages",
   ).all();
-  const byClient = new Map(); const byTuple = new Map();
+  const byClient = new Map(); const byTuple = new Map(); const tupleSeen = new Map();
   for (const m of existing.results || []) {
     if (m.client_id) byClient.set(m.client_id, m.id);
-    byTuple.set([m.role, m.text, m.created_at].join("\u0000"), m.id);
+    const tk=[m.role,m.text,m.created_at].join("\u0000"); if(!byTuple.has(tk)) byTuple.set(tk,[]); byTuple.get(tk).push(m.id);
   }
   const idMap = new Map(); const aliasMap = new Map();
   const toInsert = []; let skippedMessages = 0;
-  for (const m of inMessages) {
+  let msgIndex = 0;
+  for (const m of inMessages) { msgIndex++;
     if (!m || typeof m !== "object" || !["user", "assistant"].includes(m.role)
       || typeof m.text !== "string" || m.text.length > 8000) { skippedMessages++; continue; }
     const clientId = (typeof m.client_id === "string" && m.client_id
       && m.client_id.length <= 128) ? m.client_id : null;
-    const createdAt = cleanDate(m.created_at);
+    const createdAt = cleanDate(m.created_at) || new Date(Date.UTC(1970,0,1,0,0,msgIndex)).toISOString().slice(0,19).replace("T"," ");
+    const tupleKey = [m.role, m.text, createdAt].join("\u0000");
+    const occurrence = (tupleSeen.get(tupleKey) || 0) + 1; tupleSeen.set(tupleKey, occurrence);
+    const existingTupleIds = byTuple.get(tupleKey) || [];
     const dupeId = (clientId && byClient.get(clientId))
-      || byTuple.get([m.role, m.text, createdAt].join("\u0000"));
+      || (occurrence <= existingTupleIds.length ? existingTupleIds[occurrence - 1] : null);
     if (dupeId) {
       if (Number.isInteger(m.id)) {
         if (dupeId > 0) idMap.set(m.id, dupeId);
@@ -1507,7 +1515,7 @@ async function handleImport(env, body) {
     // Guard against duplicates inside the file itself.
     const pending = { pendingOldId: Number.isInteger(m.id) ? m.id : null };
     if (clientId) byClient.set(clientId, pending);
-    byTuple.set([m.role, m.text, createdAt].join("\u0000"), pending);
+    /* occurrence counting above handles in-file duplicates */
   }
   let importedMessages = 0;
   for (let i = 0; i < toInsert.length; i += 100) {
@@ -1526,7 +1534,7 @@ async function handleImport(env, body) {
   }
   const existingFacts = await env.DB.prepare("SELECT text FROM facts").all();
   const factTexts = new Set((existingFacts.results || []).map((f) => f.text));
-  let factCount = factTexts.size; let importedFacts = 0; let skippedFacts = 0;
+  let factCount = (existingFacts.results || []).length; let importedFacts = 0; let skippedFacts = 0;
   const factInserts = [];
   for (const f of inFacts) {
     const text = (f && typeof f.text === "string")
@@ -1822,7 +1830,7 @@ async function handleApi(request, env, url, ctx) {
   if (method !== "GET" && method !== "DELETE") {
     if (!hasJsonContentType(request)) return err("json required", 415);
     const parsed = await readJsonLimited(request,
-      path === "/api/chat" ? 16384 : path === "/api/import" ? 16777216 : 2048);
+      path === "/api/chat" ? 16384 : path === "/api/import" ? 67108864 : 2048);
     if (parsed.error) return err(parsed.error, parsed.status);
     jsonBody = parsed.value;
   }
