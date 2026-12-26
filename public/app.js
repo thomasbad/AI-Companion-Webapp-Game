@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v95";
+const APP_VERSION = "v96";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -359,6 +359,9 @@ function showLogin() {
   }
   const tl = $("timeline"); if (tl) tl.innerHTML = "";
   const dlg = $("dialogue-text"); if (dlg) dlg.textContent = "";
+  const lul = $("last-user-line"); if (lul) { lul.textContent = ""; lul.classList.add("hidden"); }
+  const badge = $("unread-badge"); if (badge) { badge.textContent = "0"; badge.classList.add("hidden"); }
+  if (typeof cancelPolaroids === "function") cancelPolaroids();
   $("login").classList.remove("hidden"); $("app").classList.add("hidden");
 }
 function showApp() { $("login").classList.add("hidden"); $("app").classList.remove("hidden"); preloadImages(); noteActivity(); }
@@ -625,7 +628,7 @@ function setExpressionSrc(src, poseIn) {
   const token = ++exprToken;
   GL.blinkTarget = 0; GL.blinkMix = 0; // variant change: no blink residue over expr/pose
   loadVariant(src).then((img) => {
-    if (token !== exprToken) return;
+    if (token !== exprToken || !img) return; // missing variant: keep current image
     setTimeout(() => {
       if (token !== exprToken) return;
       const fb = $("char-fallback"); if (fb) fb.src = src;
@@ -1260,12 +1263,32 @@ function showPolaroid(m) {
   $("polaroid").classList.remove("hidden");
   burst(innerWidth / 2, innerHeight * .4, ["♥","♡"], 8);
 }
-let polaroidQueue = [];
+let polaroidQueue = [], polaroidTimer = null, polaroidGen = 0;
+function queuePolaroid(m, markSeenFn) {
+  const item = { ...m, _markSeen: markSeenFn || null };
+  if (!$("polaroid").classList.contains("hidden") || polaroidQueue.length || polaroidTimer) {
+    polaroidQueue.push(item); return;
+  }
+  showPolaroid(item);
+  if (item._markSeen) item._markSeen();
+}
+function cancelPolaroids() {
+  polaroidGen += 1;
+  polaroidQueue = [];
+  if (polaroidTimer) { clearTimeout(polaroidTimer); polaroidTimer = null; }
+  $("polaroid").classList.add("hidden");
+  $("polaroid-media").innerHTML = "";
+}
 function hidePolaroid() {
   $("polaroid").classList.add("hidden");
   $("polaroid-media").innerHTML = "";
+  const gen = polaroidGen;
   const next = polaroidQueue.shift();
-  if (next) setTimeout(() => { showPolaroid(next); if (next._markSeen) next._markSeen(); }, 250);
+  if (next) polaroidTimer = setTimeout(() => {
+    polaroidTimer = null;
+    if (gen !== polaroidGen) return;
+    showPolaroid(next); if (next._markSeen) next._markSeen();
+  }, 250);
 }
 $("polaroid-close").addEventListener("click", hidePolaroid);
 $("polaroid").addEventListener("click", (e) => { if (e.target === $("polaroid")) hidePolaroid(); });
@@ -1277,6 +1300,7 @@ async function loadHistory() {
   try { return await loadHistoryInner(); } finally { historyLoading = false; }
 }
 async function loadHistoryInner() {
+  cancelPolaroids();
   const data = await api("/api/history?limit=80");
   const timeline = $("timeline"); timeline.innerHTML = "";
   let dividerPlaced = false, lastEmotion = "neutral", lastCompanion = null, unreadMedia = null, lastUser = null;
@@ -1294,7 +1318,7 @@ async function loadHistoryInner() {
     if (m.role === "user" && m.text) lastUser = m;
   }
   setEmotion(lastEmotion, 0, true);
-  if (lastUser) setLastUserLine(lastUser.text);
+  setLastUserLine(lastUser ? lastUser.text : "");
   if (lastCompanion && lastCompanion.text) sayLine(lastCompanion.text, false);
   const badge = $("unread-badge");
   badge.textContent = data.unread;
@@ -1321,11 +1345,17 @@ async function loadHistoryInner() {
         badge.classList.toggle("hidden", !left);
       }).catch(() => {});
   };
-  markSeen(shownUnreadIds.filter((id) => !queueIds.has(id)));
-  polaroidQueue = queue.slice(1).map((m) => ({ ...m, _markSeen: () => markSeen([m.id]) }));
-  if (queue.length) setTimeout(() => {
-    showPolaroid(queue[0]); markSeen([queue[0].id]);
-  }, 600);
+  const nonMediaUnreadIds = data.messages
+    .filter((m) => m.delivery && !m.delivery.seen && !m.media).map((m) => m.id);
+  markSeen(nonMediaUnreadIds);
+  if (queue.length) {
+    const gen = polaroidGen;
+    polaroidTimer = setTimeout(() => {
+      polaroidTimer = null;
+      if (gen !== polaroidGen) return;
+      for (const m of queue) queuePolaroid(m, () => markSeen([m.id]));
+    }, 600);
+  }
 }
 
 function setRetryState(busy) { // v48: pressed/spinner feedback, disabled until result
@@ -1504,7 +1534,7 @@ async function sendMessage(text, clientId, continueMode = false) {
     setEmotion(emo);
     lastReplyAt = Date.now(); sayLine(data.reply.text || ""); detectSexMode(continueMode ? "" : text,data.reply.text||""); if (hasAction(data.reply.text)) reactToAction();
     sceneEl.classList.remove("bounce"); void sceneEl.offsetWidth; sceneEl.classList.add("bounce");
-    if (data.mediaMessage) { renderMessage(data.mediaMessage); showPolaroid(data.mediaMessage); }
+    if (data.mediaMessage) { renderMessage(data.mediaMessage); queuePolaroid(data.mediaMessage); }
     scrollToBottom();
   } catch (e) {
     if (e.message !== "unauthorized") {
@@ -1529,7 +1559,7 @@ async function clearChatCommand(input) {
     $("timeline").innerHTML = "";
     setLastUserLine("");
     sayLine("", false);
-    hidePolaroid();
+    cancelPolaroids();
     setSexMode(null);
     lastFailed = null;
     $("toast").classList.add("hidden");
@@ -1730,6 +1760,7 @@ $("wipe-btn").addEventListener("click", async () => {
   if (prompt("打 WIPE 確認刪除") !== "WIPE") return;
   try {
     const wipeRes = await api("/api/wipe", { method: "POST", body: JSON.stringify({ confirm: "WIPE" }) });
+    cancelPolaroids();
     closeDrawer();
     try { await loadHistory(); } catch { showLogin(); }
     toast(wipeRes.staticSexClipsNote
@@ -1749,13 +1780,13 @@ $("logout-btn").addEventListener("click", async () => {
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=95", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=96", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v95"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v96"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v95", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v96", "1"); } catch (e) {}
       location.reload();
     }
   });

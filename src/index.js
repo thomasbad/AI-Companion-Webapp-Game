@@ -20,7 +20,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 //   compatible endpoint, a self-hosted gateway, ...). The API key secret
 //   is CHAT_API_KEY (OPENROUTER_API_KEY is still accepted as a fallback
 //   so existing installations keep working unchanged).
-const WORKER_VERSION = "v95";
+const WORKER_VERSION = "v96";
 // Bounded debug log (ring buffer in D1): at most 300 rows, each detail
 // truncated to 500 chars, so the table stays under ~200KB forever.
 // Never log chat text, PINs, tokens, or API keys.
@@ -701,6 +701,7 @@ async function callWithRouting(env, messages, maxTokens = 500, opts = {}) {
 // --------------------------------------------------------------- deliveries
 
 async function deliverKind(env, kind, hkt) {
+  const epochAtStart = await dataEpoch(env);
   const existing = await env.DB.prepare(
     "SELECT id, status FROM deliveries WHERE kind=? AND date_hkt=?",
   ).bind(kind, hkt.date).first();
@@ -780,9 +781,12 @@ async function deliverKind(env, kind, hkt) {
     deliveryId = delivery.meta.last_row_id;
   }
   try {
-    await env.DB.prepare(
-      "INSERT INTO messages (role, text, media_id, delivery_id, emotion) VALUES ('assistant',?,?,?,'teasing')",
-    ).bind(String(caption).slice(0, 1000), media.id, deliveryId).run();
+    const msgIns = await env.DB.prepare(
+      "INSERT INTO messages (role, text, media_id, delivery_id, emotion) " +
+      "SELECT 'assistant',?,?,?,'teasing' WHERE " +
+      "COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key='data_epoch'),0) = ?",
+    ).bind(String(caption).slice(0, 1000), media.id, deliveryId, epochAtStart).run();
+    if (!msgIns.meta?.changes) throw new Error("data epoch changed during delivery");
   } catch (e) {
     // Roll back claim + delivery so a later run can retry today.
     await env.DB.prepare("UPDATE media_pool SET status='pooled', used_at=NULL WHERE id=?")
@@ -912,10 +916,11 @@ async function maybeSummarize(env) {
     ], 400, { allowPaid: false, preferNsfw: isNsfwIntent([{ role: "user", content: transcript }]) });
     const text = normalizeCantonese(r.text.replace(/\[(emotion|fact):[^\]]*\]/gi, "").trim());
     if (text) {
-      if (await dataEpoch(env) !== epochAtStart) return; // wiped/cleared mid-summary
-      await env.DB.prepare(
-        "INSERT INTO summaries (text, up_to_message_id) VALUES (?,?)",
-      ).bind(text.slice(0, 2000), countRow.max_id).run();
+      const sumIns = await env.DB.prepare(
+        "INSERT INTO summaries (text, up_to_message_id) SELECT ?,? WHERE " +
+        "COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key='data_epoch'),0) = ?",
+      ).bind(text.slice(0, 2000), countRow.max_id, epochAtStart).run();
+      if (!sumIns.meta?.changes) return; // wiped/cleared mid-summary
       // Only the newest summary is ever read; keep a small rollback
       // window instead of accumulating private summaries forever.
       await env.DB.prepare(
@@ -1067,8 +1072,13 @@ async function handleChat(request, env, body, ctx) {
   let inserted;
   try {
     inserted = await env.DB.prepare(
-      "INSERT INTO messages (role, text, emotion, client_id) VALUES ('assistant',?,?,?)",
-    ).bind(replyText, emotion, replyClientId).run();
+      "INSERT INTO messages (role, text, emotion, client_id) SELECT 'assistant',?,?,? WHERE " +
+      "COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key='data_epoch'),0) = ?",
+    ).bind(replyText, emotion, replyClientId, epochAtStart).run();
+    if (!inserted.meta?.changes) {
+      await finishChatAttempt(env, attemptKey, attemptOwner, false);
+      return err("conversation was cleared while generating; send again", 409);
+    }
   } catch (e) {
     const done = await storedReply();
     await finishChatAttempt(env, attemptKey, attemptOwner, !!done);
@@ -1085,8 +1095,9 @@ async function handleChat(request, env, body, ctx) {
       ).bind(fact).first();
       if (!dup) {
         await env.DB.prepare(
-          "INSERT INTO facts (text, source) VALUES (?,'auto')",
-        ).bind(fact).run();
+          "INSERT INTO facts (text, source) SELECT ?,'auto' WHERE " +
+          "COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key='data_epoch'),0) = ?",
+        ).bind(fact, epochAtStart).run();
       }
     } catch { /* fact extraction must never break chat */ }
   }
@@ -1125,8 +1136,10 @@ async function handleChat(request, env, body, ctx) {
       let m;
       try {
         m = await env.DB.prepare(
-          "INSERT INTO messages (role, text, media_id, emotion) VALUES ('assistant',?,?,'teasing')",
-        ).bind(String(caption).slice(0, 1000), media.id).run();
+          "INSERT INTO messages (role, text, media_id, emotion) SELECT 'assistant',?,?,'teasing' WHERE " +
+          "COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key='data_epoch'),0) = ?",
+        ).bind(String(caption).slice(0, 1000), media.id, epochAtStart).run();
+        if (!m.meta?.changes) throw new Error("data epoch changed during on-demand media");
       } catch (e) {
         await env.DB.prepare("UPDATE media_pool SET status='pooled', used_at=NULL WHERE id=?")
           .bind(media.id).run().catch(() => {});
@@ -1673,6 +1686,9 @@ async function handleApi(request, env, url, ctx) {
   if (path === "/api/status" && method === "GET") return handleStatus(env);
   if (path === "/api/debug-log" && method === "GET") return handleDebugLog(request, env);
   if (path === "/api/seen" && method === "POST") {
+    if (jsonBody && "ids" in jsonBody && !Array.isArray(jsonBody.ids)) {
+      return err("ids must be an array");
+    }
     const ids = Array.isArray(jsonBody?.ids)
       ? jsonBody.ids.filter((n) => Number.isInteger(n)).slice(0, 100) : null;
     if (ids && ids.length) {
