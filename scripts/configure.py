@@ -140,7 +140,7 @@ if mode == "nsfw" and cfg.get("sex_mode_enabled"):
         "sex_mode_enabled requires sex_labels for all 22 modes in the dialogue language"
 if mode == "nsfw" and cfg.get("toy_buttons_enabled", True):
     _ta = cfg.get("toy_actions") or {}
-    assert set(_ta) >= {"vibrator","masturbator","whip","mouth","finger"}, \
+    assert set(_ta) >= {"egg","wand","whip","mouth","finger"}, \
         "toy_buttons_enabled requires toy_actions for all five buttons in the dialogue language"
     for _k, _v in _ta.items():
         assert isinstance(_v, dict) and isinstance(_v.get("lines"), list) and _v["lines"] \
