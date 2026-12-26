@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v105";
+const APP_VERSION = "v106";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -1842,6 +1842,7 @@ $("export-btn").addEventListener("click", async () => {
 });
 $("import-btn").addEventListener("click", () => $("import-file").click());
 $("import-file").addEventListener("change", async (e) => {
+  if ($("import-btn").disabled) return;
   const file = e.target.files && e.target.files[0];
   e.target.value = "";
   if (!file) return;
@@ -1855,12 +1856,14 @@ $("import-file").addEventListener("change", async (e) => {
     toast("呢個檔案唔係匯出紀錄格式。", false); return;
   }
   if (!confirm(`匯入 ${nMsg} 則對話、${nFact} 條記憶？會同現有紀錄合併，重覆嘅會自動跳過，唔會刪除任何嘢。`)) return;
+  $("import-btn").disabled = true;
   try {
-    const r = await api("/api/import", { method: "POST", body: JSON.stringify(data) });
+    const r = await api("/api/import", { method: "POST", body: JSON.stringify(data), timeoutMs: 240000 });
     closeDrawer();
     await loadHistory().catch(() => {});
     toast(`匯入完成：對話 ${r.importedMessages} 則、記憶 ${r.importedFacts} 條（跳過重覆／無效 ${r.skippedMessages + r.skippedFacts} 項）。`, false);
   } catch { toast("匯入失敗，檢查檔案格式再試。", false); }
+  finally { $("import-btn").disabled = false; }
 });
 $("wipe-btn").addEventListener("click", async () => {
   if (!confirm("真係刪除全部對話、記憶同媒體池？冇得還原㗎。")) return;
@@ -1890,10 +1893,10 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js?v=105", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v105"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v106"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v105", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v106", "1"); } catch (e) {}
       location.reload();
     }
   });

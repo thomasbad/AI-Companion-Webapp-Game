@@ -20,7 +20,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 //   compatible endpoint, a self-hosted gateway, ...). The API key secret
 //   is CHAT_API_KEY (OPENROUTER_API_KEY is still accepted as a fallback
 //   so existing installations keep working unchanged).
-const WORKER_VERSION = "v105";
+const WORKER_VERSION = "v106";
 // Bounded debug log (ring buffer in D1): at most 300 rows, each detail
 // truncated to 500 chars, so the table stays under ~200KB forever.
 // Never log chat text, PINs, tokens, or API keys.
@@ -854,10 +854,10 @@ function parseStructuredReply(raw) {
 
 async function buildPrompt(env) {
   const [factsRes, summary, recentRes] = await Promise.all([
-    env.DB.prepare("SELECT text FROM facts ORDER BY id DESC LIMIT 100").all(),
-    env.DB.prepare("SELECT text FROM summaries ORDER BY id DESC LIMIT 1").first(),
+    env.DB.prepare("SELECT text FROM facts ORDER BY created_at DESC, id DESC LIMIT 100").all(),
+    env.DB.prepare("SELECT text FROM summaries ORDER BY created_at DESC, id DESC LIMIT 1").first(),
     env.DB.prepare(
-      "SELECT role, text FROM messages WHERE text != '' ORDER BY id DESC LIMIT 30",
+      "SELECT role, text FROM messages WHERE text != '' ORDER BY created_at DESC, id DESC LIMIT 30",
     ).all(),
   ]);
 
@@ -905,13 +905,13 @@ async function maybeSummarize(env) {
     ).first();
     if (!countRow || countRow.c === 0 || countRow.c % 20 !== 0) return;
     const recent = await env.DB.prepare(
-      "SELECT role, text FROM messages WHERE text != '' ORDER BY id DESC LIMIT 40",
+      "SELECT role, text FROM messages WHERE text != '' ORDER BY created_at DESC, id DESC LIMIT 40",
     ).all();
     const transcript = (recent.results || []).reverse()
       .map((m) => `${m.role === "user" ? "用戶" : "__COMPANION_NAME__"}：${m.role === "assistant" ? normalizeCantonese(m.text) : m.text}`)
       .join("\n").slice(-12000);
     const prev = await env.DB.prepare(
-      "SELECT text, up_to_message_id FROM summaries ORDER BY id DESC LIMIT 1",
+      "SELECT text, up_to_message_id FROM summaries ORDER BY created_at DESC, id DESC LIMIT 1",
     ).first();
     if (prev && prev.up_to_message_id >= countRow.max_id) return;
     const r = await callWithRouting(env, [
@@ -935,7 +935,7 @@ async function maybeSummarize(env) {
       // window instead of accumulating private summaries forever.
       await env.DB.prepare(
         `DELETE FROM summaries WHERE id NOT IN
-           (SELECT id FROM summaries ORDER BY id DESC LIMIT 5)`,
+           (SELECT id FROM summaries ORDER BY created_at DESC, id DESC LIMIT 5)`,
       ).run().catch(() => {});
     }
   } catch (e) {
@@ -1203,7 +1203,7 @@ async function handleHistory(request, env) {
      FROM messages m
      LEFT JOIN media_pool mp ON mp.id = m.media_id
      LEFT JOIN deliveries d ON d.id = m.delivery_id
-     ORDER BY m.id DESC LIMIT ?`,
+     ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
   ).bind(limit).all();
   const messages = (rows.results || []).reverse().map((m) => ({
     id: m.id, role: m.role, text: m.role === "assistant" ? normalizeCantonese(m.text || "") : m.text, emotion: m.emotion,
@@ -1416,9 +1416,9 @@ async function handleMediaUpload(request, env) {
 async function handleExport(env) {
   const totalRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first().catch(() => null);
   const [messages, facts, summaries] = await Promise.all([
-    env.DB.prepare("SELECT id, role, text, media_id, delivery_id, emotion, client_id, created_at FROM messages ORDER BY id ASC LIMIT 20000").all(),
-    env.DB.prepare("SELECT id, text, source, created_at FROM facts ORDER BY id ASC").all(),
-    env.DB.prepare("SELECT id, text, up_to_message_id, created_at FROM summaries ORDER BY id ASC").all(),
+    env.DB.prepare("SELECT id, role, text, media_id, delivery_id, emotion, client_id, created_at FROM messages ORDER BY created_at ASC, id ASC LIMIT 20000").all(),
+    env.DB.prepare("SELECT id, text, source, created_at FROM facts ORDER BY created_at ASC, id ASC").all(),
+    env.DB.prepare("SELECT id, text, up_to_message_id, created_at FROM summaries ORDER BY created_at ASC, id ASC").all(),
   ]);
   return new Response(JSON.stringify({
     exported_at: new Date().toISOString(),
@@ -1461,8 +1461,18 @@ async function handleImport(env, body) {
   if (inMessages.length > 20000 || inFacts.length > 500 || inSummaries.length > 100) {
     return err("import file too large", 413);
   }
-  const cleanDate = (v) => (typeof v === "string" && v.length <= 32
-    && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/.test(v)) ? v : null;
+  const cleanDate = (v) => {
+    if (typeof v !== "string" || v.length > 32) return null;
+    const m = v.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(\.\d{1,3})?(Z|[+-]\d{2}:?\d{2})?$/);
+    if (!m) return null;
+    const d = new Date(v.includes("T") ? v : v.replace(" ", "T") + "Z");
+    if (Number.isNaN(d.getTime())) return null;
+    // Reject rolled-over dates such as 2026-02-31.
+    const utc = [d.getUTCFullYear(), d.getUTCMonth()+1, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()];
+    const want = m.slice(1,7).map(Number);
+    if (!m[8] && utc.some((n,i)=>n!==want[i])) return null;
+    return d.toISOString().slice(0,19).replace("T"," ");
+  };
   await bumpDataEpoch(env); // in-flight chat/summary must not interleave
   const existing = await env.DB.prepare(
     "SELECT id, role, text, emotion, client_id, created_at FROM messages",
@@ -1472,7 +1482,7 @@ async function handleImport(env, body) {
     if (m.client_id) byClient.set(m.client_id, m.id);
     byTuple.set([m.role, m.text, m.created_at].join("\u0000"), m.id);
   }
-  const idMap = new Map();
+  const idMap = new Map(); const aliasMap = new Map();
   const toInsert = []; let skippedMessages = 0;
   for (const m of inMessages) {
     if (!m || typeof m !== "object" || !["user", "assistant"].includes(m.role)
@@ -1483,7 +1493,10 @@ async function handleImport(env, body) {
     const dupeId = (clientId && byClient.get(clientId))
       || byTuple.get([m.role, m.text, createdAt].join("\u0000"));
     if (dupeId) {
-      if (Number.isInteger(m.id)) idMap.set(m.id, dupeId);
+      if (Number.isInteger(m.id)) {
+        if (dupeId > 0) idMap.set(m.id, dupeId);
+        else if (Number.isInteger(dupeId.pendingOldId)) aliasMap.set(m.id, dupeId.pendingOldId);
+      }
       skippedMessages++; continue;
     }
     toInsert.push({
@@ -1492,8 +1505,9 @@ async function handleImport(env, body) {
       clientId, createdAt,
     });
     // Guard against duplicates inside the file itself.
-    if (clientId) byClient.set(clientId, -1);
-    byTuple.set([m.role, m.text, createdAt].join("\u0000"), -1);
+    const pending = { pendingOldId: Number.isInteger(m.id) ? m.id : null };
+    if (clientId) byClient.set(clientId, pending);
+    byTuple.set([m.role, m.text, createdAt].join("\u0000"), pending);
   }
   let importedMessages = 0;
   for (let i = 0; i < toInsert.length; i += 100) {
@@ -1537,7 +1551,7 @@ async function handleImport(env, body) {
       }
       inserts.push(env.DB.prepare(
         "INSERT INTO summaries (text, up_to_message_id, created_at) VALUES (?,?,COALESCE(?,datetime('now')))",
-      ).bind(s.text, idMap.get(s.up_to_message_id) ?? null, cleanDate(s.created_at)));
+      ).bind(s.text, idMap.get(s.up_to_message_id) ?? idMap.get(aliasMap.get(s.up_to_message_id)) ?? null, cleanDate(s.created_at)));
     }
     if (inserts.length) {
       await env.DB.batch(inserts);
@@ -1844,7 +1858,7 @@ async function handleApi(request, env, url, ctx) {
 
   if (path === "/api/facts" && method === "GET") {
     const rows = await env.DB.prepare(
-      "SELECT id, text, source, created_at FROM facts ORDER BY id ASC",
+      "SELECT id, text, source, created_at FROM facts ORDER BY created_at ASC, id ASC",
     ).all();
     return json({ facts: rows.results || [] });
   }
