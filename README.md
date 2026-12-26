@@ -145,9 +145,12 @@ questionnaire, config format, asset specs and troubleshooting are in
    Never silently ship a companion that refuses them.
 7. **Updating an existing companion is an in-place upgrade, never a
    reinstall**: follow "Updating an existing installation" in
-   AGENT-INSTALL.md — back up first, explain each new feature in the
-   user's language and ask before enabling anything optional/adult/paid
-   or asset-generating (then do that setup yourself), reuse the same
+   AGENT-INSTALL.md — back up first, apply the new version and its new
+   features directly (no asking permission to enable them), then audit
+   what each new feature still needs from the user — extra images/videos
+   to generate, calibration, a choice the old version never asked,
+   secrets/permissions or paid generation — ask only those questions in
+   the user's language, and do any agreed setup yourself. Reuse the same
    Worker/D1/secrets/assets with additive-only schema changes, and verify
    conversation history, memory and media pool survived alongside the
    new features.

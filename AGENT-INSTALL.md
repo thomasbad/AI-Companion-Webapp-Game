@@ -374,17 +374,13 @@ summary), media pool, assets, PIN and settings must all survive.
    Keep a copy of their current configured code + config.json (it holds
    their character, language, outfit list, blink/bust calibration and
    feature choices — the fresh kit does not).
-3. **Tell the user what is new, in their language, before enabling it.**
-   For every new feature explain what it does, whether it needs a choice,
-   new images/videos, extra cost, new permissions or account steps, and
-   what happens if they decline. Ask and get their decision for anything
-   optional, adult, paid or asset-generating (e.g. bust jiggle on/off +
-   calibration, extra expressions/outfits, sex-mode clips). If they say
-   yes, you must carry out that setup yourself — generate/QA/batch
-   direct-upload the assets, calibrate, set config/secrets — not just
-   deploy code that points at missing files. If they say no, leave the
-   feature disabled/hidden and upgrade the rest. Safe, no-setup fixes
-   (security, bug fixes, UI) can be applied after a brief notice.
+3. **Apply the new version directly — do not ask permission to enable its
+   new features first.** The user asked for the update, so deploy the new
+   code/features as part of the upgrade (still respecting the mode and
+   hard limits they already chose: e.g. an Emotional Support installation
+   does not silently become Secret Lover, and no paid generation happens
+   without a quoted cap). Briefly tell them, in their language, what is
+   being updated; the questions come **after** the update, in step 7.
 4. **Merge, don't overwrite their companion.** Start from the new kit code,
    then re-apply the user's existing config.json through configure.py on a
    fresh copy (name, personality prompt, dialogue/UI/PIN language, mode,
@@ -408,14 +404,33 @@ summary), media pool, assets, PIN and settings must all survive.
    only changed shell files and any newly generated assets (direct upload,
    one file per request, verify each). Tell the user to fully close and
    reopen the home-screen shortcut.
-7. **Verify preservation + new features together.** Counts after upgrade
+7. **After updating, audit what the new features still need from the
+   user — then ask only those questions.** Diff old vs new and check each
+   new feature against what this installation already has: does it need
+   additional images/videos generated for it (e.g. new expressions,
+   poses, closed-eye blink twins, outfits, sex-mode clips), calibration
+   (bust centres, blink eye data), a config choice the old version never
+   asked (names, schedules, on/off preferences), new secrets/permissions/
+   account steps, or paid generation? For everything missing, ask the
+   user in their language — with counts and cost/cap where generation is
+   involved — e.g. "The new version adds X; to use it fully it needs N
+   more images of your companion. Shall I generate them (est. cost …)?"
+   If they agree, carry out the setup yourself: generate, QA, batch
+   direct-upload, calibrate, set config — then re-verify the feature.
+   If they decline or defer, leave the feature applied but on its
+   fallback (existing images/settings), tell them plainly what will not
+   work fully until the missing pieces are added, and do not roll back
+   the rest of the upgrade. If nothing is missing, ask nothing — just
+   report what is new and how to use it.
+8. **Verify preservation + new features together.** Counts after upgrade
    must be >= before (history, facts, summaries, pooled media, assets);
    PIN login still works; old conversation and memory drawer still show;
-   chat replies in the right language/name; each newly enabled feature
-   works on the user's phone (not only in your sandbox). Do not send test
+   chat replies in the right language/name; each new feature works on
+   the user's phone (not only in your sandbox), or its missing-input
+   fallback from step 7 behaves as described. Do not send test
    messages into their real conversation or run /clear to "test" — use
    status/history reads and let the user try new features themselves.
-8. **If anything regresses, roll back, don't reinstall.** Redeploy the
+9. **If anything regresses, roll back, don't reinstall.** Redeploy the
    backed-up previous code to the same Worker/D1; restore D1 via Time
    Travel only if data was actually damaged, and warn the user first
    because restoring rewinds messages sent after the bookmark.
@@ -426,7 +441,8 @@ more and takes further *actions*. It needs no new assets, secrets, schema
 or choice, works in both Emotional Support and Secret Lover mode, stores
 no fake user message (only the companion's continuation), and a retry with
 the same clientId returns the same reply instead of generating twice. On
-upgrade, tell the user it exists and how to use it; nothing else to set up.
+upgrade it is applied directly with the new version; the step-7 audit
+finds nothing missing, so just tell the user it exists and how to use it.
 
 ## If Secret Lover mode turns out to be impossible during installation
 
