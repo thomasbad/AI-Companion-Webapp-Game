@@ -1,5 +1,12 @@
 -- Companion AI companion MVP - D1 schema
 -- Apply with: wrangler d1 execute ai-companion --remote --file=./schema.sql
+-- UPGRADING an older database: CREATE TABLE IF NOT EXISTS never adds new
+-- columns to existing tables. Check PRAGMA table_info(messages) and
+-- PRAGMA table_info(media_pool); add any missing column first:
+--   ALTER TABLE messages ADD COLUMN client_id TEXT;
+--   CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_client_id ON messages(client_id);
+--   ALTER TABLE media_pool ADD COLUMN content_hash TEXT;
+--   CREATE UNIQUE INDEX IF NOT EXISTS idx_media_pool_content_hash ON media_pool(content_hash);
 
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

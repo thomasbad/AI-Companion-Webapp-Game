@@ -392,7 +392,9 @@ the following `wrangler deploy` replaces the placeholder. Deploy prints their UR
   Step 6)**: after the first deploy (the upload endpoint needs the live
   Worker + UPLOAD_TOKEN), batch direct-upload the whole asset tree:
   `COMPANION_URL=<their url> UPLOAD_TOKEN=<token> python3 scripts/seed-assets.py public/assets/hi public/assets/bedroom-bg.webp public/assets/icon-192.png public/assets/icon-512.png public/assets/apple-touch-icon.png`
-  (add `public/assets/sex` when sex mode was generated). The script maps
+  (add `public/assets/sex` when sex mode was generated **and** every clip is
+  under the ~750KB upload cap; oversized static clips stay static-only
+  per Step 6 — do not batch-upload them). The script maps
   each file to its served `/assets/...` path, uploads one file per
   request, prints a per-file result and exits non-zero on any failure —
   re-run it for failures only; re-uploading the same path overwrites.
@@ -450,7 +452,16 @@ summary), media pool, assets, PIN and settings must all survive.
    regenerate or re-upload existing character/media assets unless a new
    feature needs additional ones. Schema changes must be additive and
    idempotent (`CREATE TABLE/INDEX IF NOT EXISTS`, `ALTER TABLE ... ADD
-   COLUMN` guarded so re-running is harmless); if a migration cannot be
+   COLUMN` guarded so re-running is harmless). Concrete known upgrade
+   columns: check `PRAGMA table_info(messages);` /
+   `PRAGMA table_info(media_pool);` via `wrangler d1 execute <db> --remote
+   --command "..."` and add any missing ones before deploying new code:
+   `ALTER TABLE messages ADD COLUMN client_id TEXT;` then
+   `CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_client_id ON messages(client_id);`
+   and `ALTER TABLE media_pool ADD COLUMN content_hash TEXT;` then
+   `CREATE UNIQUE INDEX IF NOT EXISTS idx_media_pool_content_hash ON media_pool(content_hash);`
+   (skip an ALTER whose column already exists — SQLite has no
+   ADD COLUMN IF NOT EXISTS). If a migration cannot be
    made additive, stop, explain, and get explicit approval with a backup
    and rollback plan first. Secrets (PIN, session, upload token, API key)
    stay as they are unless the user asks to change them, so their PIN and

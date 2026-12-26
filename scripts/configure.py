@@ -47,7 +47,9 @@ primary_models = _primary_cfg or \
     "particle-ai/particle-1:free,openrouter/free,google/gemma-4-26b-a4b-it:free,z-ai/glm-5.3:free,nvidia/nemotron-3.5-lightning:free"
 nsfw_models = cfg.get("nsfw_models") or cfg.get("nsfw_free_models") or primary_models
 if cfg.get("fallback_models") is not None:
-    fallback_models = str(cfg["fallback_models"])  # explicit "" = no paid fallback
+    assert isinstance(cfg["fallback_models"], str), \
+        "fallback_models must be a comma-separated string (\"\" = no paid fallback), not a list"
+    fallback_models = cfg["fallback_models"]
 elif chat_provider == "openai-compatible":
     fallback_models = ",".join(filter(None, [cfg.get("fallback_model"), cfg.get("fallback_model_2")]))
 else:
@@ -76,8 +78,17 @@ for _hv in [cfg.get("chat_auth_prefix", "Bearer ")] + list(chat_extra_headers.va
 assert re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
                     str(cfg.get("database_id", ""))), \
     "database_id must be the D1 UUID from wrangler d1 create (create the database first)"
-assert cfg.get("system_prompt") and not str(cfg["system_prompt"]).startswith("REPLACE"), \
-    "system_prompt missing: write the full character prompt in config.json first"
+assert isinstance(cfg.get("system_prompt"), str) and cfg["system_prompt"].strip() \
+    and not cfg["system_prompt"].startswith("REPLACE"), \
+    "system_prompt missing: write the full character prompt (a string) in config.json first"
+for _k in ("selfie_captions", "video_captions"):
+    assert isinstance(cfg.get(_k), list) and cfg[_k] and all(isinstance(c, str) for c in cfg[_k]), \
+        f"{_k} must be a non-empty list of strings"
+assert isinstance(cfg.get("chat_auth_header", "authorization"), str), \
+    "chat_auth_header must be a string"
+_lang = cfg.get("lang_tag", "en")
+assert isinstance(_lang, str) and re.fullmatch(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*", _lang), \
+    "lang_tag must be a BCP-47 tag with hyphens (e.g. zh-Hant-TW, en-US), not zh_TW"
 for _k in ("worker_name", "database_name"):
     assert re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", str(cfg.get(_k, "ai-companion"))), \
         f"bad {_k}: 1-63 chars, lowercase letters/digits/hyphens, not ending in a hyphen"
@@ -486,7 +497,7 @@ CHAT_BASE_URL = {json.dumps(chat_base_url)}
 PRIMARY_MODELS = {json.dumps(primary_models)}
 NSFW_MODELS = {json.dumps(nsfw_models)}
 FALLBACK_MODELS = {json.dumps(fallback_models)}
-CHAT_AUTH_HEADER = {json.dumps(cfg.get('chat_auth_header', 'authorization'))}
+CHAT_AUTH_HEADER = {json.dumps(str(cfg.get('chat_auth_header', 'authorization')).lower())}
 CHAT_AUTH_PREFIX = {json.dumps(cfg.get('chat_auth_prefix', 'Bearer '))}
 CHAT_EXTRA_HEADERS = {json.dumps(json.dumps(chat_extra_headers, ensure_ascii=False))}
 FREE_MODELS = {json.dumps(primary_models)}

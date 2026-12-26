@@ -20,7 +20,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 //   compatible endpoint, a self-hosted gateway, ...). The API key secret
 //   is CHAT_API_KEY (OPENROUTER_API_KEY is still accepted as a fallback
 //   so existing installations keep working unchanged).
-const WORKER_VERSION = "v92";
+const WORKER_VERSION = "v93";
 // Bounded debug log (ring buffer in D1): at most 300 rows, each detail
 // truncated to 500 chars, so the table stays under ~200KB forever.
 // Never log chat text, PINs, tokens, or API keys.
@@ -275,14 +275,16 @@ async function claimLoginAttempt(env, bucket, now, isGlobal) {
   return { claimed: false, failCount: cur?.fail_count || 0, lockedUntil: cur?.locked_until || now + 60 };
 }
 
-async function refundGlobalLoginAttempt(env, now) {
+async function refundGlobalLoginAttempt(env, now, claimedCount) {
+  // Only clear the lock if no later failures arrived after our claim;
+  // otherwise just decrement so we cannot unlock attackers early.
   await env.DB.prepare(
     `UPDATE login_guard SET
        fail_count = MAX(fail_count - 1, 0),
-       locked_until = 0,
+       locked_until = CASE WHEN fail_count <= ? THEN 0 ELSE locked_until END,
        updated_at = ?
      WHERE bucket = 'global'`,
-  ).bind(now).run().catch(() => {});
+  ).bind(claimedCount ?? 0, now).run().catch(() => {});
 }
 
 function loginLockedResponse(retryAfter) {
@@ -765,9 +767,24 @@ async function deliverKind(env, kind, hkt) {
     }
     deliveryId = delivery.meta.last_row_id;
   }
-  await env.DB.prepare(
-    "INSERT INTO messages (role, text, media_id, delivery_id, emotion) VALUES ('assistant',?,?,?,'teasing')",
-  ).bind(String(caption).slice(0, 1000), media.id, deliveryId).run();
+  try {
+    await env.DB.prepare(
+      "INSERT INTO messages (role, text, media_id, delivery_id, emotion) VALUES ('assistant',?,?,?,'teasing')",
+    ).bind(String(caption).slice(0, 1000), media.id, deliveryId).run();
+  } catch (e) {
+    // Roll back claim + delivery so a later run can retry today.
+    await env.DB.prepare("UPDATE media_pool SET status='pooled', used_at=NULL WHERE id=?")
+      .bind(media.id).run().catch(() => {});
+    if (existing) {
+      await env.DB.prepare(
+        "UPDATE deliveries SET media_id=NULL, status='missed' WHERE id=?",
+      ).bind(deliveryId).run().catch(() => {});
+    } else {
+      await env.DB.prepare("DELETE FROM deliveries WHERE id=?")
+        .bind(deliveryId).run().catch(() => {});
+    }
+    throw e;
+  }
   await logDebug(env, "info", "delivery.delivered", `kind=${kind} date=${hkt.date} media=${media.id}`);
   return true;
 }
@@ -898,7 +915,7 @@ async function maybeSummarize(env) {
   }
 }
 
-async function handleChat(request, env, body) {
+async function handleChat(request, env, body, ctx) {
   const continueMode = body?.continue === true;
   const text = typeof body?.text === "string"
     ? body.text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim().slice(0, 4000) : "";
@@ -906,26 +923,50 @@ async function handleChat(request, env, body) {
   if (!chatProvider(env).apiKey) return err("CHAT_API_KEY not configured", 500);
   const clientId = typeof body?.clientId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(body.clientId) ? body.clientId : null;
 
-  // Dedupe retries: same clientId reuses the stored user message.
+  // Dedupe retries: a stored reply for this clientId is returned as-is
+  // instead of re-calling (and possibly re-paying) the model.
+  const replyClientId = clientId ? (continueMode ? clientId : `${clientId}:r`) : null;
+  const storedReply = async () => replyClientId ? env.DB.prepare(
+    "SELECT id, text, emotion, created_at FROM messages WHERE client_id=? AND role='assistant'",
+  ).bind(replyClientId).first() : null;
+  const replyResponse = (row) => json({
+    reply: { id: row.id, role: "assistant", text: normalizeCantonese(row.text || ""),
+      emotion: row.emotion || "neutral", created_at: row.created_at },
+    mediaMessage: null, continued: continueMode,
+  });
   let userMsgId = null;
   if (clientId) {
+    const done = await storedReply();
+    if (done) return replyResponse(done);
     const existing = await env.DB.prepare(
       "SELECT id, role, text, emotion, created_at FROM messages WHERE client_id=?",
     ).bind(clientId).first();
-    if (existing && continueMode && existing.role === "assistant") {
-      return json({
-        reply: { id: existing.id, role: "assistant", text: normalizeCantonese(existing.text || ""),
-          emotion: existing.emotion || "neutral", created_at: existing.created_at },
-        mediaMessage: null, continued: true,
-      });
+    if (existing && existing.role !== (continueMode ? "assistant" : "user")) {
+      return err("clientId already used for a different message", 409);
     }
-    if (existing && !continueMode) userMsgId = existing.id;
+    if (existing && !continueMode) {
+      // Duplicate while the original may still be generating: ask the
+      // client to retry shortly instead of generating twice. After
+      // 150s the original is presumed dead and regeneration is allowed.
+      const ageSecs = (Date.now() - Date.parse(`${existing.created_at}Z`)) / 1000;
+      if (Number.isFinite(ageSecs) && ageSecs < 150) {
+        return err("duplicate request still in progress, retry shortly", 409);
+      }
+      userMsgId = existing.id;
+    }
   }
   if (!continueMode && !userMsgId) {
-    const inserted = await env.DB.prepare(
-      "INSERT INTO messages (role, text, client_id) VALUES ('user',?,?)",
-    ).bind(text, clientId).run();
-    userMsgId = inserted.meta.last_row_id;
+    try {
+      const inserted = await env.DB.prepare(
+        "INSERT INTO messages (role, text, client_id) VALUES ('user',?,?)",
+      ).bind(text, clientId).run();
+      userMsgId = inserted.meta.last_row_id;
+    } catch (e) {
+      const done = await storedReply();
+      if (done) return replyResponse(done);
+      if (clientId) return err("duplicate request still in progress, retry shortly", 409);
+      throw e;
+    }
   }
 
   const prompt = await buildPrompt(env);
@@ -959,9 +1000,16 @@ async function handleChat(request, env, body) {
   const parsedReply = parseStructuredReply(result.text);
   const replyText = parsedReply.text.slice(0, 7500);
   const { emotion, fact } = parsedReply;
-  const inserted = await env.DB.prepare(
-    "INSERT INTO messages (role, text, emotion, client_id) VALUES ('assistant',?,?,?)",
-  ).bind(replyText, emotion, clientId ? (continueMode ? clientId : `${clientId}:r`) : null).run();
+  let inserted;
+  try {
+    inserted = await env.DB.prepare(
+      "INSERT INTO messages (role, text, emotion, client_id) VALUES ('assistant',?,?,?)",
+    ).bind(replyText, emotion, replyClientId).run();
+  } catch (e) {
+    const done = await storedReply();
+    if (done) return replyResponse(done);
+    throw e;
+  }
   await env.DB.prepare("DELETE FROM settings WHERE key='last_error'").run().catch(() => {});
 
   if (fact) {
@@ -996,8 +1044,9 @@ async function handleChat(request, env, body) {
     if (candidates.length > reserve) {
       for (const cand of candidates.slice(0, candidates.length - reserve)) {
         const row = await env.DB.prepare(
-          "UPDATE media_pool SET status='used', used_at=datetime('now') WHERE id=? AND status='pooled' RETURNING id",
-        ).bind(cand.id).first();
+          "UPDATE media_pool SET status='used', used_at=datetime('now') WHERE id=? AND status='pooled' " +
+          "AND (SELECT COUNT(*) FROM media_pool WHERE kind=? AND status='pooled') > ? RETURNING id",
+        ).bind(cand.id, kind, reserve).first();
         if (row) { media = cand; break; }
       }
     }
@@ -1006,9 +1055,16 @@ async function handleChat(request, env, body) {
         kind === "selfie" ? SELFIE_CAPTIONS : VIDEO_CAPTIONS,
         `ondemand:${media.id}`,
       );
-      const m = await env.DB.prepare(
-        "INSERT INTO messages (role, text, media_id, emotion) VALUES ('assistant',?,?,'teasing')",
-      ).bind(String(caption).slice(0, 1000), media.id).run();
+      let m;
+      try {
+        m = await env.DB.prepare(
+          "INSERT INTO messages (role, text, media_id, emotion) VALUES ('assistant',?,?,'teasing')",
+        ).bind(String(caption).slice(0, 1000), media.id).run();
+      } catch (e) {
+        await env.DB.prepare("UPDATE media_pool SET status='pooled', used_at=NULL WHERE id=?")
+          .bind(media.id).run().catch(() => {});
+        throw e;
+      }
       mediaMessage = {
         id: m.meta.last_row_id, role: "assistant", text: caption,
         emotion: "teasing", media: { id: media.id, kind, url: `/api/media/${media.id}` },
@@ -1286,17 +1342,23 @@ async function handleWipe(request, env, body) {
     env.DB.prepare("DELETE FROM facts"),
     env.DB.prepare("DELETE FROM summaries"),
     env.DB.prepare("DELETE FROM usage"),
-    env.DB.prepare("DELETE FROM settings"),
+    env.DB.prepare("DELETE FROM settings WHERE key != 'session_epoch'"),
     // "Delete all data" must not leave the private sex-mode clips (or
     // obsolete test/Live2D payloads) behind in the assets table. The
     // PWA shell and outfit images stay so the app remains usable.
     env.DB.prepare(
       "DELETE FROM assets WHERE path LIKE '/assets/sex/%' " +
-      "OR lower(path) LIKE '%test%' OR lower(path) LIKE '%live2d%'",
+      "OR lower(path) LIKE '%/test%' OR lower(path) LIKE '%-test%' " +
+      "OR lower(path) LIKE '%_test%' OR lower(path) LIKE '%/live2d%' " +
+      "OR lower(path) LIKE '%-live2d%'",
     ),
   ]);
-  await bumpSessionEpoch(env); // revoke every existing session cookie
-  return json({ ok: true, deletedMedia: keys.length });
+  // Epoch row survives the wipe (settings delete excludes it), so the
+  // bump always advances past every pre-wipe cookie. Return a fresh
+  // cookie so the current device stays logged in.
+  await bumpSessionEpoch(env);
+  return json({ ok: true, deletedMedia: keys.length }, 200,
+    { "set-cookie": await makeSessionCookie(env) });
 }
 
 async function handleDebugLog(request, env) {
@@ -1353,8 +1415,9 @@ async function handleApi(request, env, url, ctx) {
     if (!globalClaim.claimed) {
       // Refund the IP slot: this attempt never reached PIN checking.
       await env.DB.prepare(
-        "UPDATE login_guard SET fail_count=MAX(fail_count-1,0), locked_until=0, updated_at=? WHERE bucket=?",
-      ).bind(now, ipBucket).run().catch(() => {});
+        "UPDATE login_guard SET fail_count=MAX(fail_count-1,0), " +
+        "locked_until=CASE WHEN fail_count<=? THEN 0 ELSE locked_until END, updated_at=? WHERE bucket=?",
+      ).bind(ipClaim.failCount, now, ipBucket).run().catch(() => {});
       return loginLockedResponse(Math.max(1, globalClaim.lockedUntil - now));
     }
     if (pin.length > 64 || !(await safeEqual(pin, env.APP_PIN))) {
@@ -1371,7 +1434,7 @@ async function handleApi(request, env, url, ctx) {
     // Correct PIN: clear this IP's failures and refund the global slot.
     await env.DB.prepare("DELETE FROM login_guard WHERE bucket = ?")
       .bind(ipBucket).run().catch(() => {});
-    await refundGlobalLoginAttempt(env, now);
+    await refundGlobalLoginAttempt(env, now, globalClaim.failCount);
     await logDebug(env, "info", "auth.login.ok", "");
     return json({ ok: true }, 200, { "set-cookie": await makeSessionCookie(env) });
   }

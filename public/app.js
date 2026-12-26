@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v92";
+const APP_VERSION = "v93";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -1301,6 +1301,7 @@ async function loadHistoryInner() {
   if (popMedia) setTimeout(() => showPolaroid(popMedia), 600);
   const shownUnreadIds = data.messages
     .filter((m) => m.delivery && !m.delivery.seen).map((m) => m.id);
+  if (popMedia && !shownUnreadIds.includes(popMedia.id)) shownUnreadIds.push(popMedia.id);
   if (shownUnreadIds.length) api("/api/seen", { method: "POST",
       body: JSON.stringify({ ids: shownUnreadIds }) })
     .then(() => { if (data.unread <= shownUnreadIds.length) badge.classList.add("hidden"); })
@@ -1706,7 +1707,8 @@ $("wipe-btn").addEventListener("click", async () => {
   if (prompt("打 WIPE 確認刪除") !== "WIPE") return;
   try {
     await api("/api/wipe", { method: "POST", body: JSON.stringify({ confirm: "WIPE" }) });
-    closeDrawer(); await loadHistory();
+    closeDrawer();
+    try { await loadHistory(); } catch { showLogin(); }
     toast("刪晒啦，__COMPANION_NAME__由零開始陪你。", false);
   } catch { toast("刪除失敗。", false); }
 });
@@ -1720,10 +1722,10 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js?v=92", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v92"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v93"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v92", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v93", "1"); } catch (e) {}
       location.reload();
     }
   });

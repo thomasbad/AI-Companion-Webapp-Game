@@ -17,7 +17,7 @@ chunked through a chat/connector write). Files whose base64 exceeds the
 endpoint limit are sent as append chunks to a temp path, then atomically
 renamed over the target. Exits non-zero if any file fails.
 """
-import base64, json, os, re, sys, urllib.parse, urllib.request, urllib.error
+import base64, json, os, re, sys, urllib.parse, urllib.request, urllib.error, uuid
 from pathlib import Path
 
 BASE = os.environ.get("COMPANION_URL", "").rstrip("/")
@@ -66,7 +66,7 @@ def upload(path):
     # Atomic replace: chunks land on a temp path first; one rename request
     # swaps it in. A failed chunk leaves the previous good asset untouched.
     stem, dot, ext = target.rpartition(".")
-    temp = f"{stem}.tmp.{ext}"
+    temp = f"{stem}.tmp-{uuid.uuid4().hex[:12]}.{ext}"
     for i, chunk in enumerate(chunks):
         status, text = post({"path": temp, "data": chunk,
                              "append": i > 0})
