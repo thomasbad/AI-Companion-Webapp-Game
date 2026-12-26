@@ -351,8 +351,82 @@ and have them paste; never commit them. Deploy prints their URL:
 - Add to home screen: iPhone Safari Share → Add to Home Screen; Android
   Chrome menu → Install app. If an old shortcut exists, delete and re-add
   to pick up name/icon.
-- Updates later: edit, bump `?v=` on app.js/styles.css in index.html and the
-  service-worker cache name, `wrangler deploy`, fully close/reopen shortcut.
+- Updates later: follow "Updating an existing installation" below — never
+  reinstall from scratch over a live companion.
+
+## Updating an existing installation (old version -> new version)
+
+When the user already has a working companion and asks to update it, this is
+an **in-place upgrade, not a fresh install**. The goal is new features with
+the same companion: conversation history, long-term memory (facts + rolling
+summary), media pool, assets, PIN and settings must all survive.
+
+1. **Identify both versions first.** Read the new kit's README /
+   AGENT-INSTALL.md and diff it against the user's installed copy (or the
+   previous kit version) so you can list exactly what changed: code files,
+   schema changes, new features, and any setup each new feature needs.
+   Check `/api/status` (workerVersion) and note counts only — messages,
+   facts, summaries, pooled media, assets — never read or copy chat content
+   just to upgrade.
+2. **Back up before touching anything.** Have the user export their data
+   JSON from the app and keep it somewhere private; note the D1 Time Travel
+   bookmark/time so the database can be restored to the pre-upgrade minute.
+   Keep a copy of their current configured code + config.json (it holds
+   their character, language, outfit list, blink/bust calibration and
+   feature choices — the fresh kit does not).
+3. **Tell the user what is new, in their language, before enabling it.**
+   For every new feature explain what it does, whether it needs a choice,
+   new images/videos, extra cost, new permissions or account steps, and
+   what happens if they decline. Ask and get their decision for anything
+   optional, adult, paid or asset-generating (e.g. bust jiggle on/off +
+   calibration, extra expressions/outfits, sex-mode clips). If they say
+   yes, you must carry out that setup yourself — generate/QA/batch
+   direct-upload the assets, calibrate, set config/secrets — not just
+   deploy code that points at missing files. If they say no, leave the
+   feature disabled/hidden and upgrade the rest. Safe, no-setup fixes
+   (security, bug fixes, UI) can be applied after a brief notice.
+4. **Merge, don't overwrite their companion.** Start from the new kit code,
+   then re-apply the user's existing config.json through configure.py on a
+   fresh copy (name, personality prompt, dialogue/UI/PIN language, mode,
+   outfits, reply length, schedules, calibration, feature opt-ins), plus
+   any hand edits they had. Grep for leftover placeholders and for their
+   companion's name/language before deploying. Never reset their choices
+   to kit defaults silently.
+5. **Reuse the same Worker, D1 database, secrets and assets.** Deploy to
+   the same Worker name bound to the same D1; do not create a new database,
+   do not re-run a destructive schema, never DROP/DELETE/WIPE, and do not
+   regenerate or re-upload existing character/media assets unless a new
+   feature needs additional ones. Schema changes must be additive and
+   idempotent (`CREATE TABLE/INDEX IF NOT EXISTS`, `ALTER TABLE ... ADD
+   COLUMN` guarded so re-running is harmless); if a migration cannot be
+   made additive, stop, explain, and get explicit approval with a backup
+   and rollback plan first. Secrets (PIN, session, upload token, API key)
+   stay as they are unless the user asks to change them, so their PIN and
+   logged-in session keep working.
+6. **Deploy and bust caches.** Bump `?v=` on app.js/styles.css in
+   index.html and the service-worker cache name, deploy, then seed/upload
+   only changed shell files and any newly generated assets (direct upload,
+   one file per request, verify each). Tell the user to fully close and
+   reopen the home-screen shortcut.
+7. **Verify preservation + new features together.** Counts after upgrade
+   must be >= before (history, facts, summaries, pooled media, assets);
+   PIN login still works; old conversation and memory drawer still show;
+   chat replies in the right language/name; each newly enabled feature
+   works on the user's phone (not only in your sandbox). Do not send test
+   messages into their real conversation or run /clear to "test" — use
+   status/history reads and let the user try new features themselves.
+8. **If anything regresses, roll back, don't reinstall.** Redeploy the
+   backed-up previous code to the same Worker/D1; restore D1 via Time
+   Travel only if data was actually damaged, and warn the user first
+   because restoring rewinds messages sent after the bookmark.
+
+Example — the magic-wand button (v88): a wand button beside Send lets the
+user tap instead of typing; the companion continues from context, says
+more and takes further *actions*. It needs no new assets, secrets, schema
+or choice, works in both Emotional Support and Secret Lover mode, stores
+no fake user message (only the companion's continuation), and a retry with
+the same clientId returns the same reply instead of generating twice. On
+upgrade, tell the user it exists and how to use it; nothing else to set up.
 
 ## If Secret Lover mode turns out to be impossible during installation
 
@@ -402,6 +476,11 @@ language:
   some clips are not 528x768), service worker never caches .mp4 or
   private assets, only the shell + icons.
 - API calls time out at 60s; retry button shows pressed/spinner state.
+- **Magic-wand continue (v88)**: wand button beside Send; tap to let the
+  companion continue from context with more dialogue and follow-up
+  *actions*, no typing and no fake user message stored; retry reuses the
+  same clientId/reply; unsent composer draft is untouched; works in both
+  modes and still triggers emotion/sex-mode routing from the reply.
 - **Inner-voice timing**: self-talk ("thought") lines never replace the
   dialogue box within 5 seconds after a chat reply, nor during sex mode.
 - **PIN brute-force guard**: per-IP lockout (5 failures -> 1m, then

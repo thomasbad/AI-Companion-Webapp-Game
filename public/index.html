@@ -11,7 +11,7 @@
 <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png">
 <style>#scene{position:absolute!important;inset:0!important;height:100dvh!important}#app{position:fixed!important;inset:0!important;height:100dvh!important}#scene .scene-bg{display:block!important;opacity:1!important;visibility:visible!important;z-index:0!important}#scene .char-wrap{display:block!important;opacity:1!important;visibility:visible!important;z-index:2!important}#scene #char-gl{opacity:1!important;visibility:visible!important}#scene .char-wrap{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;transform:none!important;filter:none!important}#scene .char-img{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;filter:none!important}#scene .scene-glow,#scene .wing-glow,#scene .scene-vignette,#scene .hug-glow{display:none!important;opacity:0!important;background:none!important;box-shadow:none!important}#scene .particles,#scene .fx-layer{background:transparent!important;z-index:6!important;pointer-events:none!important}#scene .char-wrap{z-index:5!important}</style>
-<link rel="stylesheet" href="/styles.css?v=87">
+<link rel="stylesheet" href="/styles.css?v=88">
 </head>
 <body>
 
@@ -32,7 +32,7 @@
 <div id="app" class="hidden">
   <!-- Immersive scene: Companion IS the screen -->
   <div id="scene" class="scene emotion-neutral">
-    <img id="scene-bg" class="scene-bg" src="/assets/bedroom-bg.webp?v=87" alt="" aria-hidden="true">
+    <img id="scene-bg" class="scene-bg" src="/assets/bedroom-bg.webp?v=88" alt="" aria-hidden="true">
     <div id="char-wrap" class="char-wrap">
       <div id="gl-wrap" class="gl-wrap">
         <canvas id="char-gl" aria-label="__COMPANION_NAME__"></canvas>
@@ -109,6 +109,7 @@
   <!-- Composer -->
   <footer class="composer">
     <textarea id="composer-input" rows="1" placeholder="同__COMPANION_NAME__講嘢… *動作*；/clear 清除對話" aria-label="訊息"></textarea>
+    <button id="magic-btn" class="wand-btn" type="button" aria-label="魔法棒：叫__COMPANION_NAME__自己延續落去" title="叫__COMPANION_NAME__自己延續落去"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 19.5 15 9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><path d="m14.2 3.8.9 2.2 2.2.9-2.2.9-.9 2.2-.9-2.2-2.2-.9 2.2-.9.9-2.2Z" fill="currentColor"/><path d="M19.5 11.5l.45 1.1 1.1.45-1.1.45-.45 1.1-.45-1.1-1.1-.45 1.1-.45.45-1.1ZM8.5 3.5l.4 1 1 .4-1 .4-.4 1-.4-1-1-.4 1-.4.4-1Z" fill="currentColor"/></svg></button>
     <button id="send-btn" class="primary">傳送</button>
   </footer>
 </div>
@@ -149,6 +150,6 @@
     <div class="recall-head"><span>回想模式</span><button id="recall-close" class="icon-btn" aria-label="關閉回想">✕</button></div>
     <div id="recall-grid" class="recall-grid"></div>
   </div>
-<script src="/app.js?v=87"></script>
+<script src="/app.js?v=88"></script>
 </body>
 </html>

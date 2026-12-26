@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v87";
+const APP_VERSION = "v88";
 const ADULT_MODE = true; // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
 function dbgLog() {}
@@ -1420,30 +1420,34 @@ for(const [slug,,once] of [...SEX_MODES].reverse()){const b=document.createEleme
 $("recall-btn").addEventListener("click",()=>$("recall-gallery").classList.remove("hidden"));
 $("recall-close").addEventListener("click",()=>$("recall-gallery").classList.add("hidden"));
 
-async function sendMessage(text, clientId) {
+async function sendMessage(text, clientId, continueMode = false) {
   if (sending) return;
   sending = true; noteActivity();
+  $("magic-btn").disabled = true; $("send-btn").disabled = true;
+  if (continueMode) $("magic-btn").classList.add("casting");
   sceneEl.classList.add("thinking");
   $("typing").classList.remove("hidden");
   try {
-    const data = await api("/api/chat", { method: "POST", body: JSON.stringify({ text, clientId }) });
+    const data = await api("/api/chat", { method: "POST", body: JSON.stringify(continueMode ? { continue: true, clientId } : { text, clientId }) });
     lastFailed = null; $("toast").classList.add("hidden");
     renderMessage(data.reply);
     const emo = (data.reply.emotion && data.reply.emotion !== "neutral")
-      ? data.reply.emotion : inferEmotion(`${text} ${data.reply.text || ""}`);
+      ? data.reply.emotion : inferEmotion(`${continueMode ? "" : text} ${data.reply.text || ""}`);
     setEmotion(emo);
-    lastReplyAt = Date.now(); sayLine(data.reply.text || ""); detectSexMode(text,data.reply.text||""); if (hasAction(data.reply.text)) reactToAction();
+    lastReplyAt = Date.now(); sayLine(data.reply.text || ""); detectSexMode(continueMode ? "" : text,data.reply.text||""); if (hasAction(data.reply.text)) reactToAction();
     sceneEl.classList.remove("bounce"); void sceneEl.offsetWidth; sceneEl.classList.add("bounce");
     if (data.mediaMessage) { renderMessage(data.mediaMessage); showPolaroid(data.mediaMessage); }
     scrollToBottom();
   } catch (e) {
     if (e.message !== "unauthorized") {
-      lastFailed = { text, clientId };
+      lastFailed = { text, clientId, continueMode };
       toast(/OpenRouter|成人模式額度/.test(e.message || "") ? e.message : "傳唔到，__COMPANION_NAME__嗰邊冇反應……", true);
       sayLine("嗚……老公，人哋嗰邊收唔到，你再講多次啦。");
     }
   } finally {
     sending = false;
+    $("magic-btn").disabled = false; $("send-btn").disabled = false;
+    $("magic-btn").classList.remove("casting");
     sceneEl.classList.remove("thinking");
     $("typing").classList.add("hidden");
   }
@@ -1539,6 +1543,12 @@ async function doLogin() {
 $("login-btn").addEventListener("click", doLogin);
 $("pin").addEventListener("keydown", (e) => { if (e.key === "Enter") doLogin(); });
 $("send-btn").addEventListener("click", submitComposer);
+$("magic-btn").addEventListener("click", () => {
+  if (sending) return;
+  noteActivity();
+  const clientId = (crypto.randomUUID && crypto.randomUUID()) || `${Date.now()}-${Math.random()}`;
+  sendMessage("", clientId, true); // draft text is left untouched
+});
 const composer = $("composer-input");
 composer.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submitComposer(); }
@@ -1562,7 +1572,7 @@ $("toast-retry").addEventListener("click", async () => {
   setRetryState(true); // instant pressed feedback before any network wait
   $("toast-text").textContent = "重試緊……__COMPANION_NAME__諗緊點覆你。";
   clearTimeout(toast._timer);
-  await sendMessage(lastFailed.text, lastFailed.clientId);
+  await sendMessage(lastFailed.text, lastFailed.clientId, !!lastFailed.continueMode);
   // success: toast hidden by sendMessage; failure: toast(...,true) re-enables.
   // Either way reset here so the button never stays stuck disabled.
   setRetryState(false);
@@ -1648,9 +1658,9 @@ $("logout-btn").addEventListener("click", async () => {
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js?v=85", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
-  let __swReloaded = sessionStorage.getItem("companion-sw-v87");
+  let __swReloaded = sessionStorage.getItem("companion-sw-v88");
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (!__swReloaded) { sessionStorage.setItem("companion-sw-v87", "1"); location.reload(); }
+    if (!__swReloaded) { sessionStorage.setItem("companion-sw-v88", "1"); location.reload(); }
   });
 }
 try{$("scene").classList.remove("live2d");}catch(e){}

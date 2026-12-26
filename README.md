@@ -14,8 +14,10 @@ created fresh from your answers, guided by your own AI agent.
   (WebGL weight-mask warp, no ghosting, background stays still), natural
   blinking, expressions and poses that react to the conversation.
 - Chat in your language with long-term memory (facts + rolling summary),
-  emotion tags, `**action**` descriptions, tap/hug interactions, idle
-  self-talk, and `/clear` to wipe the conversation.
+  emotion tags, `*action*` descriptions, tap/hug interactions, idle
+  self-talk, `/clear` to wipe the conversation, and a magic-wand button
+  beside Send — tap it instead of typing and your companion continues
+  from context, saying more and taking further actions.
 - Daily outfit rotation (random each day, change-outfit button), optional
   daily selfie and twice-weekly video deliveries from a media pool.
 - **Emotional Support mode or Secret Lover mode — you choose at install
@@ -68,7 +70,9 @@ Cloudflare 與 OpenRouter 帳戶。你的伴侶——名稱、性格、外貌、
 - 全屏場景動畫角色：呼吸、可選乳搖（安裝時詢問，啟用先校準位置；WebGL 權重遮罩，無殘影、背景靜止）、
   自然眨眼，表情與姿勢會隨對話內容作出反應。
 - 以你的語言聊天，具備長期記憶（事實與滾動摘要）、情緒標籤、
-  `**動作**` 描寫、點擊／擁抱互動、自言自語，並可輸入 `/clear` 清除對話。
+  `*動作*` 描寫、點擊／擁抱互動、自言自語、可輸入 `/clear` 清除對話，
+  以及傳送按鈕旁的魔法棒按鈕——無須打字，點擊後伴侶會按上文下理自行
+  延續對話並作出更多後續動作。
 - 每日隨機更換服裝（附換衣按鈕），可選由媒體池派送每日自拍與每週兩段影片。
 - **安裝時選擇情感支援模式或秘密情人模式。** 情感支援模式會隱藏右側動作
   按鈕、性愛模式與回想模式。秘密情人模式（只限成人）提供露骨對話（免費模型優先
@@ -139,7 +143,15 @@ questionnaire, config format, asset specs and troubleshooting are in
    Support mode**, and only continue in Secret Lover mode if the user
    declines and the blocker can be resolved.
    Never silently ship a companion that refuses them.
-7. Deploy with `wrangler deploy`, verify together on the user's phone
+7. **Updating an existing companion is an in-place upgrade, never a
+   reinstall**: follow "Updating an existing installation" in
+   AGENT-INSTALL.md — back up first, explain each new feature in the
+   user's language and ask before enabling anything optional/adult/paid
+   or asset-generating (then do that setup yourself), reuse the same
+   Worker/D1/secrets/assets with additive-only schema changes, and verify
+   conversation history, memory and media pool survived alongside the
+   new features.
+8. Deploy with `wrangler deploy`, verify together on the user's phone
    (PIN login, chat in their language, tap, outfit, history; adult
    features only in Secret Lover mode), and help them add it to the home screen.
    For later bugs, check the bounded debug log (`GET /api/debug-log`)

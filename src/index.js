@@ -754,9 +754,10 @@ async function maybeSummarize(env) {
 }
 
 async function handleChat(request, env, body) {
+  const continueMode = body?.continue === true;
   const text = typeof body?.text === "string"
     ? body.text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim().slice(0, 4000) : "";
-  if (!text) return err("text required");
+  if (!text && !continueMode) return err("text required");
   if (!env.OPENROUTER_API_KEY) return err("OPENROUTER_API_KEY not configured", 500);
   const clientId = typeof body?.clientId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(body.clientId) ? body.clientId : null;
 
@@ -764,11 +765,18 @@ async function handleChat(request, env, body) {
   let userMsgId = null;
   if (clientId) {
     const existing = await env.DB.prepare(
-      "SELECT id FROM messages WHERE client_id=?",
+      "SELECT id, role, text, emotion, created_at FROM messages WHERE client_id=?",
     ).bind(clientId).first();
-    if (existing) userMsgId = existing.id;
+    if (existing && continueMode && existing.role === "assistant") {
+      return json({
+        reply: { id: existing.id, role: "assistant", text: normalizeCantonese(existing.text || ""),
+          emotion: existing.emotion || "neutral", created_at: existing.created_at },
+        mediaMessage: null, continued: true,
+      });
+    }
+    if (existing && !continueMode) userMsgId = existing.id;
   }
-  if (!userMsgId) {
+  if (!continueMode && !userMsgId) {
     const inserted = await env.DB.prepare(
       "INSERT INTO messages (role, text, client_id) VALUES ('user',?,?)",
     ).bind(text, clientId).run();
@@ -776,9 +784,14 @@ async function handleChat(request, env, body) {
   }
 
   const prompt = await buildPrompt(env);
+  if (continueMode) {
+    // Internal direction only — never stored as a user message. Reply in
+    // the established dialogue language and continue the current scene.
+    prompt.push({ role: "user", content: "(Magic-wand continue: the user typed nothing and wants __COMPANION_NAME__ to continue proactively from the context. Do not repeat the previous line and do not mention the wand, system or prompt. Say more and take further follow-up actions that advance the scene, described with *actions*. Keep the current relationship, emotion and setting coherent; if the context is intimate, continue in that direction instead of jumping back to daily chat. Reply in the established dialogue language.)" });
+  }
   const chatStarted = Date.now();
   await logDebug(env, "info", "chat.start",
-    `chars=${text.length} nsfwIntent=${isNsfwIntent(prompt)} promptMsgs=${prompt.length}`);
+    `chars=${text.length} continue=${continueMode} nsfwIntent=${isNsfwIntent(prompt)} promptMsgs=${prompt.length}`);
   let result;
   try {
     result = await callWithRouting(env, prompt, 1800);
@@ -800,8 +813,8 @@ async function handleChat(request, env, body) {
     `model=${result.model} paid=${result.paid} ms=${Date.now() - chatStarted}`);
   const { text: replyText, emotion, fact } = parseStructuredReply(result.text);
   const inserted = await env.DB.prepare(
-    "INSERT INTO messages (role, text, emotion) VALUES ('assistant',?,?)",
-  ).bind(replyText, emotion).run();
+    "INSERT INTO messages (role, text, emotion, client_id) VALUES ('assistant',?,?,?)",
+  ).bind(replyText, emotion, continueMode ? clientId : null).run();
 
   if (fact) {
     try {
@@ -856,7 +869,7 @@ async function handleChat(request, env, body) {
       id: inserted.meta.last_row_id, role: "assistant",
       text: replyText, emotion, created_at: new Date().toISOString(),
     },
-    mediaMessage,
+    mediaMessage, continued: continueMode,
     model: result.model, paid: result.paid,
   });
 }
@@ -1268,7 +1281,7 @@ async function handleApi(request, env, url) {
   }
   if (path === "/api/facts" && method === "POST") {
     const text = typeof jsonBody?.text === "string" ? sanitizeMemoryText(jsonBody.text) : "";
-    if (!text) return err("text required");
+    if (!text && !continueMode) return err("text required");
     const factCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM facts").first();
     if ((factCount?.n || 0) >= 500) return err("facts quota reached", 507);
     const inserted = await env.DB.prepare(

@@ -197,6 +197,14 @@ input:focus, textarea:focus { border-color: var(--pink); }
 .composer textarea { flex: 1; resize: none; max-height: 7rem; border-radius: 22px; }
 .composer .primary { min-width: 76px; }
 
+/* v88 magic wand: continue without typing */
+.wand-btn { flex: 0 0 46px; width: 46px; height: 46px; min-height: 46px; padding: 0; display: grid; place-items: center; color: #ffd7ea; background: rgba(64,28,54,.72); border: 1px solid rgba(255,126,182,.55); box-shadow: 0 0 14px rgba(255,105,180,.28); backdrop-filter: blur(8px); }
+.wand-btn svg { width: 25px; height: 25px; }
+.wand-btn:active { transform: scale(.94); }
+.wand-btn:disabled { opacity: .45; }
+.wand-btn.casting svg { animation: wand-cast .8s ease-in-out infinite alternate; }
+@keyframes wand-cast { from { transform: rotate(-10deg) scale(1); } to { transform: rotate(14deg) scale(1.14); } }
+
 /* ---------- drawer / toast ---------- */
 .backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.5); z-index: 28; }
 #drawer-backdrop { z-index: 40; }
