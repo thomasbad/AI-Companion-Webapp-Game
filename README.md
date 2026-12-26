@@ -27,7 +27,7 @@ mode examples of what the app looks like on your phone:
 </p>
 
 <p align="center">
-  <img src="sample/demo-anim.svg" alt="Animated demo — companion outfit changes, breathing and reactions on the phone interface" width="200">
+  <img src="sample/demo-anim.svg" alt="Animated demo — companion outfit changes, breathing and reactions on the phone interface" width="216">
 </p>
 <p align="center">
   <em>Animated demo: daily outfit changes and live reactions.</em>
