@@ -26,6 +26,13 @@ mode examples of what the app looks like on your phone:
   language are all yours to choose.</em>
 </p>
 
+<p align="center">
+  <img src="sample/demo.svg" alt="Animated demo — companion outfit changes, breathing and reactions on the phone interface" width="240">
+</p>
+<p align="center">
+  <em>Animated demo: daily outfit changes and live reactions.</em>
+</p>
+
 ### Features
 
 - Animated character on a full-screen scene: breathing, bust physics
