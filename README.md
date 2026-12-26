@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="sample/banner.svg" alt="AI Companion Webapp Game — your private AI companion, in your language" width="100%">
+</p>
+
 # AI Companion Kit — your own private AI companion web app
 
 [English](#english) · [中文](#中文) · [For AI agents](#for-ai-agents--給-ai-agent-的指引)
@@ -8,6 +12,19 @@ A phone-first, private AI-companion web app (PWA) that you install on
 **your own** Cloudflare account and a chat-model provider you choose
 (OpenRouter by default, or any OpenAI-compatible provider). Your companion — name, personality, appearance, language — is
 created fresh from your answers, guided by your own AI agent.
+
+**Your companion, your language, your style** — a few Emotional Support
+mode examples of what the app looks like on your phone:
+
+<p align="center">
+  <img src="sample/sample-korean.svg" alt="Korean interface — handsome Korean-style companion" width="32%">
+  <img src="sample/sample-english.svg" alt="English interface — fluffy alpaca companion" width="32%">
+  <img src="sample/sample-japanese.svg" alt="Japanese interface — gentle kindergarten-teacher companion" width="32%">
+</p>
+<p align="center">
+  <em>Korean · English · Japanese — name, personality, appearance and
+  language are all yours to choose.</em>
+</p>
 
 ### Features
 
