@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v93";
+const APP_VERSION = "v94";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -334,9 +334,9 @@ let emotionReturnTimer = null;
 
 async function api(path, options = {}) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 60000);
+  const timer = setTimeout(() => ctrl.abort(), options.timeoutMs || 60000);
   try {
-    const { headers, ...rest } = options;
+    const { headers, timeoutMs, ...rest } = options;
     const res = await fetch(path, { ...rest,
       headers: { "content-type": "application/json", ...(headers || {}) },
       signal: ctrl.signal });
@@ -1260,9 +1260,12 @@ function showPolaroid(m) {
   $("polaroid").classList.remove("hidden");
   burst(innerWidth / 2, innerHeight * .4, ["♥","♡"], 8);
 }
+let polaroidQueue = [];
 function hidePolaroid() {
   $("polaroid").classList.add("hidden");
   $("polaroid-media").innerHTML = "";
+  const next = polaroidQueue.shift();
+  if (next) setTimeout(() => { showPolaroid(next); if (next._markSeen) next._markSeen(); }, 250);
 }
 $("polaroid-close").addEventListener("click", hidePolaroid);
 $("polaroid").addEventListener("click", (e) => { if (e.target === $("polaroid")) hidePolaroid(); });
@@ -1297,15 +1300,28 @@ async function loadHistoryInner() {
   badge.textContent = data.unread;
   badge.classList.toggle("hidden", !data.unread);
   scrollToBottom();
-  const popMedia = unreadMedia || data.unreadMedia || null;
-  if (popMedia) setTimeout(() => showPolaroid(popMedia), 600);
   const shownUnreadIds = data.messages
     .filter((m) => m.delivery && !m.delivery.seen).map((m) => m.id);
-  if (popMedia && !shownUnreadIds.includes(popMedia.id)) shownUnreadIds.push(popMedia.id);
-  if (shownUnreadIds.length) api("/api/seen", { method: "POST",
-      body: JSON.stringify({ ids: shownUnreadIds }) })
-    .then(() => { if (data.unread <= shownUnreadIds.length) badge.classList.add("hidden"); })
-    .catch(() => {});
+  // Queue every unread delivery media (oldest first); each is marked
+  // seen only when its polaroid is actually shown.
+  const queue = (data.unreadMediaList && data.unreadMediaList.length
+    ? data.unreadMediaList
+    : (unreadMedia || data.unreadMedia ? [unreadMedia || data.unreadMedia] : []))
+    .filter((m) => !shownUnreadIds.includes(m.id));
+  const markSeen = (ids) => {
+    if (!ids.length) return;
+    api("/api/seen", { method: "POST", body: JSON.stringify({ ids }) })
+      .then(() => {
+        const left = Math.max(0, (Number(badge.textContent) || 0) - ids.length);
+        badge.textContent = left;
+        badge.classList.toggle("hidden", !left);
+      }).catch(() => {});
+  };
+  markSeen(shownUnreadIds);
+  polaroidQueue = queue.slice(1).map((m) => ({ ...m, _markSeen: () => markSeen([m.id]) }));
+  if (queue.length) setTimeout(() => {
+    showPolaroid(queue[0]); markSeen([queue[0].id]);
+  }, 600);
 }
 
 function setRetryState(busy) { // v48: pressed/spinner feedback, disabled until result
@@ -1476,7 +1492,7 @@ async function sendMessage(text, clientId, continueMode = false) {
   sceneEl.classList.add("thinking");
   $("typing").classList.remove("hidden");
   try {
-    const data = await api("/api/chat", { method: "POST", body: JSON.stringify(continueMode ? { continue: true, clientId } : { text, clientId }) });
+    const data = await api("/api/chat", { method: "POST", timeoutMs: 240000, body: JSON.stringify(continueMode ? { continue: true, clientId } : { text, clientId }) });
     lastFailed = null; $("toast").classList.add("hidden");
     renderMessage(data.reply);
     const emo = (data.reply.emotion && data.reply.emotion !== "neutral")
@@ -1570,7 +1586,7 @@ async function doLogin() {
       loginLockTimer = setInterval(() => {
         secs -= 1;
         if (secs <= 0) {
-          clearInterval(loginLockTimer);
+          clearInterval(loginLockTimer); loginLockTimer = null;
           $("login-error").classList.add("hidden");
           $("login-btn").disabled = false;
         } else showLock();
@@ -1706,10 +1722,12 @@ $("wipe-btn").addEventListener("click", async () => {
   if (!confirm("真係刪除全部對話、記憶同媒體池？冇得還原㗎。")) return;
   if (prompt("打 WIPE 確認刪除") !== "WIPE") return;
   try {
-    await api("/api/wipe", { method: "POST", body: JSON.stringify({ confirm: "WIPE" }) });
+    const wipeRes = await api("/api/wipe", { method: "POST", body: JSON.stringify({ confirm: "WIPE" }) });
     closeDrawer();
     try { await loadHistory(); } catch { showLogin(); }
-    toast("刪晒啦，__COMPANION_NAME__由零開始陪你。", false);
+    toast(wipeRes.staticSexClipsNote
+      ? "刪晒啦。注意：以靜態檔案部署嘅性愛片段要重新部署移除該資料夾先會消失。"
+      : "刪晒啦，__COMPANION_NAME__由零開始陪你。", false);
   } catch { toast("刪除失敗。", false); }
 });
 $("logout-btn").addEventListener("click", async () => {
@@ -1719,13 +1737,13 @@ $("logout-btn").addEventListener("click", async () => {
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=92", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=94", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v93"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v94"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v93", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v94", "1"); } catch (e) {}
       location.reload();
     }
   });

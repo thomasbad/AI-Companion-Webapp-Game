@@ -288,7 +288,10 @@ count + cost first, get approval with a hard cap, stop before exceeding):
   (and master-closed to each `-closed` filename) so no request 404s.
 - **If extra outfits = yes**: repeat the same set per outfit — main +
   closed, plus its 6 expressions + 6 poses with closed-eye twins when
-  9a was yes (26 images per outfit; 2 per outfit when 9a was no).
+  9a was yes (26 images per outfit; 2 distinct images per outfit when
+  9a was no — but still create all 26 filenames per outfit by copying
+  main/closed to the expr-*/pose-* names, or the app will request
+  missing variant files).
   Total = 26 x (1 + extra outfits) with 9a, else 2 x (1 + extra
   outfits), plus background/icons. Confirm outfit slugs are in
   config.json `outfits` before running configure.py, so rotation,

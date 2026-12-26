@@ -20,7 +20,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 //   compatible endpoint, a self-hosted gateway, ...). The API key secret
 //   is CHAT_API_KEY (OPENROUTER_API_KEY is still accepted as a fallback
 //   so existing installations keep working unchanged).
-const WORKER_VERSION = "v93";
+const WORKER_VERSION = "v94";
 // Bounded debug log (ring buffer in D1): at most 300 rows, each detail
 // truncated to 500 chars, so the table stays under ~200KB forever.
 // Never log chat text, PINs, tokens, or API keys.
@@ -179,7 +179,7 @@ async function bumpSessionEpoch(env) {
   await env.DB.prepare(
     "INSERT INTO settings (key, value) VALUES ('session_epoch', '1') " +
     "ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)",
-  ).run().catch(() => {});
+  ).run(); // propagate: callers must not claim revocation that failed
 }
 async function makeSessionCookie(env) {
   const exp = Math.floor(Date.now() / 1000) + SESSION_DAYS * 86400;
@@ -478,7 +478,8 @@ const EXTRA_NSFW_KEYWORDS = []; // configure.py: dialogue-language explicit keyw
 function isNsfwIntent(messages) {
   // Recent context too: magic-wand continue / "continue" turns carry no
   // explicit words themselves but continue an intimate scene.
-  const content = messages.slice(-6).map((m) => m.content || "").join("\n").slice(-4000);
+  const content = messages.filter((m) => m.role !== "system").slice(-6)
+    .map((m) => m.content || "").join("\n").slice(-4000);
   return NSFW_INTENT.test(content)
     || EXTRA_NSFW_KEYWORDS.some((k) => k && content.toLowerCase().includes(String(k).toLowerCase()));
 }
@@ -915,6 +916,38 @@ async function maybeSummarize(env) {
   }
 }
 
+// Chat attempt claim: one generation per clientId at a time, across
+// devices/retries, for both normal and continue mode. A failed attempt
+// is marked so an immediate retry may regenerate; a live claim 409s.
+// Stale claims (worker died mid-generation) expire after 240s.
+async function chatAttemptKey(replyClientId) {
+  const digest = await crypto.subtle.digest("SHA-256", enc.encode(replyClientId));
+  return "ca:" + [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
+}
+async function claimChatAttempt(env, key) {
+  const now = Math.floor(Date.now() / 1000);
+  const ins = await env.DB.prepare(
+    "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+  ).bind(key, `run:${now}`).run();
+  if (ins.meta?.changes) return true;
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(key).first();
+  const [state, ts] = String(row?.value || "").split(":");
+  if (state === "run" && now - (parseInt(ts, 10) || 0) < 240) return false;
+  const upd = await env.DB.prepare(
+    "UPDATE settings SET value=? WHERE key=? AND value=?",
+  ).bind(`run:${now}`, key, row.value).run();
+  return !!upd.meta?.changes;
+}
+async function finishChatAttempt(env, key, ok) {
+  if (!key) return;
+  if (ok) {
+    await env.DB.prepare("DELETE FROM settings WHERE key=?").bind(key).run().catch(() => {});
+  } else {
+    await env.DB.prepare("UPDATE settings SET value=? WHERE key=?")
+      .bind(`fail:${Math.floor(Date.now() / 1000)}`, key).run().catch(() => {});
+  }
+}
+
 async function handleChat(request, env, body, ctx) {
   const continueMode = body?.continue === true;
   const text = typeof body?.text === "string"
@@ -944,16 +977,13 @@ async function handleChat(request, env, body, ctx) {
     if (existing && existing.role !== (continueMode ? "assistant" : "user")) {
       return err("clientId already used for a different message", 409);
     }
-    if (existing && !continueMode) {
-      // Duplicate while the original may still be generating: ask the
-      // client to retry shortly instead of generating twice. After
-      // 150s the original is presumed dead and regeneration is allowed.
-      const ageSecs = (Date.now() - Date.parse(`${existing.created_at}Z`)) / 1000;
-      if (Number.isFinite(ageSecs) && ageSecs < 150) {
-        return err("duplicate request still in progress, retry shortly", 409);
-      }
-      userMsgId = existing.id;
-    }
+    if (existing && !continueMode) userMsgId = existing.id;
+  }
+  const attemptKey = replyClientId ? await chatAttemptKey(replyClientId) : null;
+  if (attemptKey && !(await claimChatAttempt(env, attemptKey))) {
+    const done = await storedReply();
+    if (done) return replyResponse(done);
+    return err("duplicate request still in progress, retry shortly", 409);
   }
   if (!continueMode && !userMsgId) {
     try {
@@ -962,6 +992,7 @@ async function handleChat(request, env, body, ctx) {
       ).bind(text, clientId).run();
       userMsgId = inserted.meta.last_row_id;
     } catch (e) {
+      await finishChatAttempt(env, attemptKey, false);
       const done = await storedReply();
       if (done) return replyResponse(done);
       if (clientId) return err("duplicate request still in progress, retry shortly", 409);
@@ -982,6 +1013,7 @@ async function handleChat(request, env, body, ctx) {
   try {
     result = await callWithRouting(env, prompt, 1800);
   } catch (e) {
+    await finishChatAttempt(env, attemptKey, false);
     await env.DB.prepare(
       "INSERT INTO settings (key, value) VALUES ('last_error', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
     ).bind(sanitizeLogDetail(e.message)).run().catch(() => {});
@@ -1007,9 +1039,11 @@ async function handleChat(request, env, body, ctx) {
     ).bind(replyText, emotion, replyClientId).run();
   } catch (e) {
     const done = await storedReply();
+    await finishChatAttempt(env, attemptKey, !!done);
     if (done) return replyResponse(done);
     throw e;
   }
+  await finishChatAttempt(env, attemptKey, true);
   await env.DB.prepare("DELETE FROM settings WHERE key='last_error'").run().catch(() => {});
 
   if (fact) {
@@ -1063,9 +1097,10 @@ async function handleChat(request, env, body, ctx) {
       } catch (e) {
         await env.DB.prepare("UPDATE media_pool SET status='pooled', used_at=NULL WHERE id=?")
           .bind(media.id).run().catch(() => {});
-        throw e;
+        await logDebug(env, "warn", "media.ondemand.error", e.message);
+        m = null;
       }
-      mediaMessage = {
+      if (m) mediaMessage = {
         id: m.meta.last_row_id, role: "assistant", text: caption,
         emotion: "teasing", media: { id: media.id, kind, url: `/api/media/${media.id}` },
         created_at: new Date().toISOString(),
@@ -1111,18 +1146,22 @@ async function handleHistory(request, env) {
     `SELECT m.id, m.text, m.media_id, mp.kind AS media_kind
      FROM messages m JOIN deliveries d ON d.id = m.delivery_id
      LEFT JOIN media_pool mp ON mp.id = m.media_id
-     WHERE d.seen = 0 ORDER BY m.id DESC LIMIT 20`,
+     WHERE d.seen = 0 ORDER BY m.id ASC LIMIT 50`,
   ).all().catch(() => ({ results: [] }));
   const unreadList = unreadRows.results || [];
-  const latestUnread = unreadList[0];
+  const unreadCountRow = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM deliveries WHERE seen = 0",
+  ).first().catch(() => null);
+  const toMediaMsg = (r) => r && r.media_id ? {
+    id: r.id, role: "assistant", text: r.text,
+    media: { id: r.media_id, kind: r.media_kind, url: `/api/media/${r.media_id}` },
+  } : null;
   return json({
     messages,
-    unread: unreadList.length,
-    unreadMedia: latestUnread && latestUnread.media_id ? {
-      id: latestUnread.id, role: "assistant", text: latestUnread.text,
-      media: { id: latestUnread.media_id, kind: latestUnread.media_kind,
-        url: `/api/media/${latestUnread.media_id}` },
-    } : null,
+    unread: unreadCountRow?.n ?? unreadList.length,
+    unreadIds: unreadList.map((r) => r.id),
+    unreadMediaList: unreadList.map(toMediaMsg).filter(Boolean),
+    unreadMedia: toMediaMsg(unreadList[unreadList.length - 1]),
   });
 }
 
@@ -1248,6 +1287,9 @@ async function handleMediaUpload(request, env) {
   if (varietyRaw && typeof varietyRaw === "string") {
     try {
       const parsed = JSON.parse(varietyRaw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return err("variety must be a JSON object");
+      }
       const clean = {};
       for (const k of ["outfit", "scene", "pose", "action", "framing", "expression"]) {
         if (typeof parsed[k] === "string") clean[k] = parsed[k].slice(0, 60);
@@ -1297,6 +1339,7 @@ async function handleMediaUpload(request, env) {
 }
 
 async function handleExport(env) {
+  const totalRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first().catch(() => null);
   const [messages, facts, summaries] = await Promise.all([
     env.DB.prepare("SELECT id, role, text, media_id, delivery_id, emotion, client_id, created_at FROM messages ORDER BY id ASC LIMIT 20000").all(),
     env.DB.prepare("SELECT id, text, source, created_at FROM facts ORDER BY id ASC").all(),
@@ -1304,6 +1347,8 @@ async function handleExport(env) {
   ]);
   return new Response(JSON.stringify({
     exported_at: new Date().toISOString(),
+    messages_total: totalRow?.n ?? (messages.results || []).length,
+    messages_truncated: (totalRow?.n ?? 0) > (messages.results || []).length,
     messages: messages.results || [],
     facts: facts.results || [],
     summaries: summaries.results || [],
@@ -1348,16 +1393,16 @@ async function handleWipe(request, env, body) {
     // PWA shell and outfit images stay so the app remains usable.
     env.DB.prepare(
       "DELETE FROM assets WHERE path LIKE '/assets/sex/%' " +
-      "OR lower(path) LIKE '%/test%' OR lower(path) LIKE '%-test%' " +
-      "OR lower(path) LIKE '%_test%' OR lower(path) LIKE '%/live2d%' " +
-      "OR lower(path) LIKE '%-live2d%'",
+      "OR lower(path) IN ('/blink-test.html','/blink-test2.html','/webgl-test.html','/cutout-test.html') " +
+      "OR lower(path) LIKE '%/live2d/%'",
     ),
   ]);
   // Epoch row survives the wipe (settings delete excludes it), so the
   // bump always advances past every pre-wipe cookie. Return a fresh
   // cookie so the current device stays logged in.
   await bumpSessionEpoch(env);
-  return json({ ok: true, deletedMedia: keys.length }, 200,
+  return json({ ok: true, deletedMedia: keys.length,
+    staticSexClipsNote: "Sex clips deployed as static files under public/assets/sex/ cannot be deleted by the Worker; remove them by redeploying without that folder." }, 200,
     { "set-cookie": await makeSessionCookie(env) });
 }
 
@@ -1552,6 +1597,15 @@ async function handleApi(request, env, url, ctx) {
     jsonBody = parsed.value;
   }
 
+  if (path === "/api/asset-delete" && method === "POST") {
+    const assetPath = typeof jsonBody?.path === "string" ? jsonBody.path : "";
+    if (!/^\/assets\/[a-z0-9/_.-]+\.(webp|png|jpg|mp4)$/.test(assetPath)
+      || assetPath.includes("..") || !assetPath.includes(".tmp-")) {
+      return err("only temp asset paths can be deleted");
+    }
+    await env.DB.prepare("DELETE FROM assets WHERE path=?").bind(assetPath).run();
+    return json({ ok: true, path: assetPath });
+  }
   if (path === "/api/logout" && method === "POST") {
     await bumpSessionEpoch(env); // revoke copied cookies too, all devices
     return json({ ok: true }, 200, {

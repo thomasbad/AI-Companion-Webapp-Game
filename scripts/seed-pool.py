@@ -61,7 +61,7 @@ def main():
             if mp.exists():
                 try:
                     entries = json.loads(mp.read_text(encoding="utf-8"))
-                    manifests[d] = {m["name"]: m.get("variety", {}) for m in entries
+                    manifests[d] = {m["name"]: (m.get("variety") if isinstance(m.get("variety"), dict) else {}) for m in entries
                                     if isinstance(m, dict) and isinstance(m.get("name"), str)}
                 except (ValueError, TypeError, AttributeError) as e:
                     sys.exit(f"bad manifest.json in {d}: {e} "

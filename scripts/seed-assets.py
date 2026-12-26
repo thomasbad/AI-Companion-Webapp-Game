@@ -40,9 +40,9 @@ def served_path(path):
         return "/" + rel.with_suffix(rel.suffix.lower()).as_posix()
     return "/assets/" + path.name.lower()
 
-def post(payload):
+def post(payload, endpoint="/api/asset-upload"):
     req = urllib.request.Request(
-        BASE + "/api/asset-upload",
+        BASE + endpoint,
         data=json.dumps(payload).encode(), method="POST",
         headers={"content-type": "application/json", "x-upload-token": TOKEN})
     try:
@@ -71,9 +71,11 @@ def upload(path):
         status, text = post({"path": temp, "data": chunk,
                              "append": i > 0})
         if status != 200:
+            post({"path": temp}, endpoint="/api/asset-delete")  # best-effort cleanup
             return target, status, text
     status, text = post({"path": target, "data": "", "rename_from": temp})
     if status != 200:
+        post({"path": temp}, endpoint="/api/asset-delete")
         return target, status, text
     return target, 200, f"{path.stat().st_size} bytes, {len(chunks)} chunk(s) + rename"
 

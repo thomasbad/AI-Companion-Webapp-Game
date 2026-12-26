@@ -100,14 +100,22 @@ if cfg.get("bust_jiggle_enabled"):
 if (ROOT / "src/character.js").exists() or "__COMPANION_NAME__" not in (ROOT / "public/app.js").read_text(encoding="utf-8"):
     raise SystemExit("configure.py has already run on this copy: start from a fresh unzip/clone and re-apply config.json (see upgrade guide)")
 
+assert isinstance(cfg.get("companion_name"), str) and cfg["companion_name"].strip(), \
+    "companion_name required (non-empty string)"
+for _k in ("app_name", "dialogue_language", "summary_prompt", "memory_heading",
+           "summary_heading", "old_summary_label", "recent_label", "user_label",
+           "key_limit_error", "paid_cap_error"):
+    assert cfg.get(_k) is None or isinstance(cfg[_k], str), f"{_k} must be a string"
 name = cfg["companion_name"]
 app_name = cfg.get("app_name") or name
 outfits = cfg.get("outfits") or ["master"]
+assert isinstance(outfits, list) and outfits and all(isinstance(o, str) for o in outfits), \
+    "outfits must be a non-empty list of slugs, e.g. [\"master\", \"outfit-01-bunny\"]"
 assert outfits[0] == "master", "outfits[0] must be 'master'"
 _reserved = {"master-closed","expr-happy","expr-teasing","expr-shy","expr-pout","expr-love","expr-sleepy",
              "pose-lean","pose-hair","pose-kneel","pose-side","pose-lie","pose-stretch"}
 for o in outfits:
-    assert isinstance(o, str) and re.fullmatch(r"[a-z0-9-]+", o), f"bad outfit slug: {o}"
+    assert isinstance(o, str) and re.fullmatch(r"[a-z0-9-]{1,60}", o), f"bad outfit slug (max 60 chars so variant+temp paths fit the 128-char asset limit): {o}"
     assert o == "master" or o not in _reserved, f"outfit slug {o} collides with a variant filename"
 _plan = cfg.get("asset_plan") or {}
 if isinstance(_plan, dict) and _plan.get("extra_outfits") is not None:
