@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v90";
+const APP_VERSION = "v92";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -335,17 +335,25 @@ let emotionReturnTimer = null;
 async function api(path, options = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 60000);
-  let res;
   try {
-    res = await fetch(path, { headers: { "content-type": "application/json", ...(options.headers || {}) }, ...options, signal: ctrl.signal });
+    const { headers, ...rest } = options;
+    const res = await fetch(path, { ...rest,
+      headers: { "content-type": "application/json", ...(headers || {}) },
+      signal: ctrl.signal });
+    if (res.status === 401) { showLogin(); throw new Error("unauthorized"); }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
   } finally { clearTimeout(timer); }
-  if (res.status === 401) { showLogin(); throw new Error("unauthorized"); }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-  return data;
 }
 function showLogin() {
-  document.querySelectorAll("video").forEach((v) => { try { v.pause(); } catch (e) {} });
+  document.querySelectorAll("video").forEach((v) => { try { v.pause(); v.removeAttribute("src"); v.load(); } catch (e) {} });
+  if (typeof setSexMode === "function") { try { setSexMode(null); } catch (e) {} }
+  const comp = $("composer-input"); if (comp) comp.value = "";
+  const facts = $("facts-list"); if (facts) facts.innerHTML = "";
+  const status = $("status-box"); if (status) status.textContent = "";
+  const toastEl = $("toast"); if (toastEl) toastEl.classList.add("hidden");
+  lastFailed = null;
   for (const id of ["recall-gallery","viewer","polaroid","drawer","drawer-backdrop","memory-page","history-sheet","history-backdrop","settings-sheet"]) {
     const el = $(id); if (el) el.classList.add("hidden");
   }
@@ -448,7 +456,16 @@ function makeMaskCanvas(name) {
   bg.addColorStop(1, "rgba(0,0,255,0)");
   x.fillStyle = bg; x.beginPath(); x.arc(0, 0, 256 * .30, 0, 7); x.fill(); x.restore();
   if (!BUST_JIGGLE_ENABLED) return c; // breathing mask only; no bust weight
-  const [lx, ly, rx, ry] = BUST_CENTERS[name] || BUST_CENTERS["master"];
+  const outfitKey = OUTFIT_NAMES.filter((o) => name === o || name.startsWith(o + "-"))
+    .sort((a, b) => b.length - a.length)[0];
+  const variantKey = ["expr-happy","expr-teasing","expr-shy","expr-pout","expr-love",
+    "expr-sleepy","pose-lean","pose-hair","pose-kneel","pose-side","pose-lie","pose-stretch"]
+    .find((v) => name === v || name.endsWith("-" + v));
+  const [lx, ly, rx, ry] = BUST_CENTERS[name]
+    || (outfitKey && variantKey && BUST_CENTERS[`${outfitKey}-${variantKey}`])
+    || (outfitKey && BUST_CENTERS[outfitKey])
+    || (variantKey && BUST_CENTERS[variantKey])
+    || BUST_CENTERS["master"];
   for (const [cx, cy, col] of [[lx, ly, "255,0,0"], [rx, ry, "0,255,0"]]) {
     x.save(); x.translate(cx * 256, cy * 374); x.scale(1, 374 / 256 * .72);
     const g = x.createRadialGradient(0, 0, 0, 0, 0, 256 * .155);
@@ -565,7 +582,9 @@ function loadVariant(src) {
     while (imgCache.size >= 40) imgCache.delete(imgCache.keys().next().value);
     imgCache.set(src, new Promise((res) => {
       const im = new Image(); im.decoding = "async";
-      im.onload = () => res(im); im.onerror = () => res(null); im.src = src;
+      im.onload = () => res(im);
+      im.onerror = () => { imgCache.delete(src); res(null); };
+      im.src = src;
       if (im.decode) im.decode().then(() => res(im)).catch(() => {});
     }));
   }
@@ -620,7 +639,7 @@ function setExpressionSrc(src, poseIn) {
   });
 }
 function preloadImages() {
-  if (!GL.canvas) glShowInitial(); else glResize();
+  if (!GL.canvas || !GL.ready) glShowInitial(); else glResize();
   for (const src of [MASTER, closedSrc(), ...Object.keys(EMOTION_EXPR).map(expressionSrc), ...poseSrcs()]) { const im=new Image(); im.decoding="async"; im.src=src; if(im.decode) im.decode().catch(()=>{}); }
   if (GL.ready && GL.blinkKeyLoaded !== blinkKey()) glLoadBlink();
 }
@@ -1126,8 +1145,11 @@ function mediaElement(media) {
   img.src = media.url; img.alt = "__COMPANION_NAME__嘅自拍"; img.loading = "lazy";
   return img;
 }
-function downloadName(media) {
-  const ext = (media.url.split("?")[0].match(/\.(\w+)$/) || [])[1]
+function downloadName(media, blob) {
+  const byType = { "image/webp": "webp", "image/png": "png", "image/jpeg": "jpg",
+    "video/mp4": "mp4", "video/webm": "webm" };
+  const ext = (blob && byType[blob.type])
+    || (media.url.split("?")[0].match(/\.(\w+)$/) || [])[1]
     || (media.kind === "video" ? "mp4" : "jpg");
   return `companion-${media.kind === "video" ? "video" : "selfie"}.${ext}`;
 }
@@ -1139,7 +1161,7 @@ async function saveMedia(media) {
     const res = await fetch(media.url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const blob = await res.blob();
-    const file = new File([blob], downloadName(media),
+    const file = new File([blob], downloadName(media, blob),
       { type: blob.type || (media.kind === "video" ? "video/mp4" : "image/jpeg") });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       await navigator.share({ files: [file], title: "__COMPANION_NAME__" });
@@ -1246,7 +1268,12 @@ $("polaroid-close").addEventListener("click", hidePolaroid);
 $("polaroid").addEventListener("click", (e) => { if (e.target === $("polaroid")) hidePolaroid(); });
 $("polaroid-media").addEventListener("click", () => { openHistory(); hidePolaroid(); });
 
+let historyLoading = false;
 async function loadHistory() {
+  historyLoading = true;
+  try { return await loadHistoryInner(); } finally { historyLoading = false; }
+}
+async function loadHistoryInner() {
   const data = await api("/api/history?limit=80");
   const timeline = $("timeline"); timeline.innerHTML = "";
   let dividerPlaced = false, lastEmotion = "neutral", lastCompanion = null, unreadMedia = null, lastUser = null;
@@ -1272,8 +1299,12 @@ async function loadHistory() {
   scrollToBottom();
   const popMedia = unreadMedia || data.unreadMedia || null;
   if (popMedia) setTimeout(() => showPolaroid(popMedia), 600);
-  if (data.unread) api("/api/seen", { method: "POST", body: "{}" })
-    .then(() => badge.classList.add("hidden")).catch(() => {});
+  const shownUnreadIds = data.messages
+    .filter((m) => m.delivery && !m.delivery.seen).map((m) => m.id);
+  if (shownUnreadIds.length) api("/api/seen", { method: "POST",
+      body: JSON.stringify({ ids: shownUnreadIds }) })
+    .then(() => { if (data.unread <= shownUnreadIds.length) badge.classList.add("hidden"); })
+    .catch(() => {});
 }
 
 function setRetryState(busy) { // v48: pressed/spinner feedback, disabled until result
@@ -1331,6 +1362,7 @@ function setSexChatHidden(hidden){
   if(sexChatHidden){closeHistory();$("composer-input").blur();}
 }
 function setSexMode(slug,once){
+  if(slug && (!ADULT_MODE || !SEX_MODE_ENABLED)) return;
   const v=$("sex-video"); if(!slug){sexMode=null;v.pause();v.removeAttribute("src");v.load();v.classList.add("hidden");$("sex-exit").classList.add("hidden");$("sex-chat-toggle").classList.add("hidden");setSexChatHidden(false);return;}
   if(sexMode===slug&&!v.paused)return; sexMode=slug;
   v.src=`/assets/sex/${slug}.mp4?v=69`; v.loop=true; v.classList.remove("hidden"); $("sex-exit").classList.remove("hidden"); $("sex-chat-toggle").classList.remove("hidden");
@@ -1431,8 +1463,8 @@ $("sex-exit").addEventListener("click",()=>setSexMode(null));
 $("sex-chat-toggle").addEventListener("click",(e)=>{e.stopPropagation();setSexChatHidden(!sexChatHidden);});
 const SEX_LABELS={"handjob":"手交","handjob-glans-lick":"手交加奶龜頭","glans-lick":"奶龜頭","blowjob":"口交","deepthroat":"深喉","oral-ejaculation":"口爆","facial":"顏射","face-slap":"跪地打臉","ball-sucking":"吮吸蛋蛋","missionary-before":"傳教士未插入","missionary-thrust":"傳教士抽插","missionary-creampie":"傳教士內射","missionary-pullout-ejaculation":"傳教士拔射","doggy-before":"後入未插入","doggy-thrust":"後入抽插","doggy-creampie":"後入內射","doggy-pullout-ejaculation":"後入拔射","paizuri":"乳交","paizuri-ejaculation":"乳交射精","paizuri-glans-lick":"乳交加奶龜頭","paizuri-blowjob":"乳交加口交","paizuri-oral-ejaculation":"乳交口爆"};
 const recallGrid=$("recall-grid");
-for(const [slug,,once] of [...SEX_MODES].reverse()){const b=document.createElement("button");b.className="recall-item";b.textContent=SEX_LABELS[slug]||slug;b.addEventListener("click",()=>{$("recall-gallery").classList.add("hidden");setSexMode(slug,once);});b.addEventListener("touchstart",()=>{const pv=document.createElement("video");pv.preload="metadata";pv.muted=true;pv.playsInline=true;pv.src=`/assets/sex/${slug}.mp4?v=69`;pv.load();},{passive:true,once:true});recallGrid.appendChild(b);}
-$("recall-btn").addEventListener("click",()=>$("recall-gallery").classList.remove("hidden"));
+for(const [slug,,once] of (ADULT_MODE && SEX_MODE_ENABLED ? [...SEX_MODES].reverse() : [])){const b=document.createElement("button");b.className="recall-item";b.textContent=SEX_LABELS[slug]||slug;b.addEventListener("click",()=>{$("recall-gallery").classList.add("hidden");setSexMode(slug,once);});b.addEventListener("touchstart",()=>{const pv=document.createElement("video");pv.preload="metadata";pv.muted=true;pv.playsInline=true;pv.src=`/assets/sex/${slug}.mp4?v=69`;pv.load();},{passive:true,once:true});recallGrid.appendChild(b);}
+$("recall-btn").addEventListener("click",()=>{ if(ADULT_MODE && SEX_MODE_ENABLED) $("recall-gallery").classList.remove("hidden"); });
 $("recall-close").addEventListener("click",()=>$("recall-gallery").classList.add("hidden"));
 
 async function sendMessage(text, clientId, continueMode = false) {
@@ -1495,7 +1527,10 @@ async function clearChatCommand(input) {
 function submitComposer() {
   const input = $("composer-input");
   const text = input.value.trim();
-  if (!text || sending) return;
+  if (!text || sending || historyLoading) return;
+  if (text.length > 4000 || new Blob([text]).size > 15000) {
+    toast("訊息太長，請分開幾段傳送。", false); return;
+  }
   if (/^\/clear$/i.test(text)) { clearChatCommand(input); return; }
   input.value = ""; input.style.height = "auto";
   renderMessage({ role: "user", text, created_at: new Date().toISOString() });
@@ -1505,7 +1540,7 @@ function submitComposer() {
   if (hasAction(text)) reactToAction();
   detectSexMode(text);
   scrollToBottom();
-  const clientId = (crypto.randomUUID && crypto.randomUUID()) || `${Date.now()}-${Math.random()}`;
+  const clientId = (crypto.randomUUID && crypto.randomUUID()) || `${Date.now()}-${Math.floor(Math.random()*1e9)}`;
   sendMessage(text, clientId);
 }
 
@@ -1559,9 +1594,9 @@ $("login-btn").addEventListener("click", doLogin);
 $("pin").addEventListener("keydown", (e) => { if (e.key === "Enter") doLogin(); });
 $("send-btn").addEventListener("click", submitComposer);
 $("magic-btn").addEventListener("click", () => {
-  if (sending) return;
+  if (sending || historyLoading) return;
   noteActivity();
-  const clientId = (crypto.randomUUID && crypto.randomUUID()) || `${Date.now()}-${Math.random()}`;
+  const clientId = (crypto.randomUUID && crypto.randomUUID()) || `${Date.now()}-${Math.floor(Math.random()*1e9)}`;
   sendMessage("", clientId, true); // draft text is left untouched
 });
 const composer = $("composer-input");
@@ -1682,11 +1717,15 @@ $("logout-btn").addEventListener("click", async () => {
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=90", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=92", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
-  let __swReloaded = sessionStorage.getItem("companion-sw-v90");
+  let __swReloaded = null;
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v92"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (!__swReloaded) { sessionStorage.setItem("companion-sw-v90", "1"); location.reload(); }
+    if (!__swReloaded) {
+      try { sessionStorage.setItem("companion-sw-v92", "1"); } catch (e) {}
+      location.reload();
+    }
   });
 }
 try{$("scene").classList.remove("live2d");}catch(e){}

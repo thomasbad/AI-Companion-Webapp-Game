@@ -20,7 +20,7 @@ file name and function of every media file**.
 | --- | --- | --- |
 | Cloudflare account | Workers (program) + D1 (database) | Free tier; US$0 at personal scale |
 | Chat-model provider account | Chat replies (section 3; OpenRouter or another provider) | Depends on provider; OpenRouter has free models |
-| Computer with Node.js LTS and Python 3 (Windows: `pip install tzdata pillow`) | Runs `configure.py`, bust calibration and Wrangler | Free |
+| Computer with Node.js LTS and Python 3 (Windows: `pip install tzdata pillow`; macOS/Linux: `pip install pillow` if using bust calibration. Shell examples are Bash — on Windows use WSL/Git Bash, or translate `VAR=value command` to PowerShell `$env:VAR='value'; command`) | Runs `configure.py`, bust calibration and Wrangler | Free |
 | Character images (generated or drawn by you) | Main-screen character, expressions, poses, blinking, outfits | Depends on your image tool |
 | Optional: selfie images / short videos | Daily selfie and weekly video media pool | Depends on your generation tool |
 | Optional (Secret Lover mode): POV videos | Sex mode / recall gallery | Depends on your generation tool |
@@ -76,7 +76,9 @@ Fill it in with a text editor. Important fields:
 | `bust_jiggle_enabled` / `bust_centers` | Bust-jiggle switch and calibrated centers (section 6.5); use `false` and `{}` when off |
 | `sex_mode_enabled` / `toy_buttons_enabled` | Secret Lover mode only; forced off in Emotional Support mode |
 | `sex_labels` | Display names for the 22 sex modes in the recall gallery (slugs in section 6.4); `null` if unused |
-| `toy_actions` | Right-side toy-button lines (egg/wand/whip/mouth/finger); `null` if unused |
+| `toy_actions` | Right-side toy buttons (egg/wand/whip/mouth/finger); each value is `{"emotion":"teasing","impulse":1,"vibrate":[30],"lines":["...","...","..."]}`; `null` if unused |
+| `daily_selfie_enabled` / `weekly_video_enabled` / `outfit_rotation_enabled` / `sfw_paid_fallback` | JSON booleans (`true`/`false`, not strings): daily selfie delivery, weekly video delivery, daily outfit rotation, and whether Emotional Support mode may use the paid fallback |
+| `summary_prompt` / `memory_heading` / `summary_heading` / `old_summary_label` / `recent_label` / `user_label` / `key_limit_error` / `paid_cap_error` | Optional localisation strings for summaries, memory headings and paid-fallback errors; set them in your dialogue language (English defaults otherwise) |
 | `timezone` / `selfie_time` / `video_days` | Time zone, selfie delivery time (e.g. `22:00`), video delivery weekdays (e.g. `"3,6"` = Wednesday, Saturday) |
 | `worker_name` / `database_name` / `database_id` | Worker and D1 names; fill in `database_id` after creating D1 in section 4 |
 | Chat-model fields | See section 3 |
@@ -85,6 +87,8 @@ Note: `configure.py` is designed to run **once, on a fresh copy**. Run it
 only after the config is filled in and the images (section 6) are ready.
 To rename or change language, start again from a freshly unzipped copy;
 do not re-run it on an already-configured copy.
+
+**Privacy:** never push a configured copy to a public repository — it contains personalised lines and private character/adult assets. Use a private repo for backups.
 
 ## 3. Choose a chat-model provider (OpenRouter or another)
 

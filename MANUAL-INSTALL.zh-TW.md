@@ -20,7 +20,7 @@
 | --- | --- | --- |
 | Cloudflare 帳戶 | Workers（程式）+ D1（資料庫） | 免費層，個人用量 US$0 |
 | 對話模型供應商帳戶 | 聊天回覆（見第 3 節，可選 OpenRouter 以外） | 視供應商；OpenRouter 有免費模型 |
-| 電腦：Node.js LTS、Python 3（Windows 需 `pip install tzdata pillow`）| 執行 `configure.py` 與 Wrangler | 免費 |
+| 電腦：Node.js LTS、Python 3（Windows 需 `pip install tzdata pillow`；macOS/Linux 使用乳搖校準時需 `pip install pillow`。Shell 範例為 Bash，Windows 請用 WSL/Git Bash，或將 `VAR=value command` 改為 PowerShell `$env:VAR='value'; command`）| 執行 `configure.py` 與 Wrangler | 免費 |
 | 角色圖片（自行生成或繪製） | 主畫面角色、表情、姿勢、眨眼、服裝 | 視你的生成工具 |
 | 可選：自拍圖／短片 | 每日自拍、每週影片媒體池 | 視你的生成工具 |
 | 可選（秘密情人模式）：POV 影片 | 性愛模式／回想模式 | 視你的生成工具 |
@@ -72,7 +72,9 @@ cp config.example.json config.json
 | `bust_jiggle_enabled` / `bust_centers` | 乳搖開關與校準中心（第 6.5 節）；關閉時填 `false` 與 `{}` |
 | `sex_mode_enabled` / `toy_buttons_enabled` | 只限秘密情人模式；情感支援模式會被強制關閉 |
 | `sex_labels` | 性愛模式 22 個模式在回想畫廊的顯示名稱（slug 見第 6.4 節）；不啟用填 `null` |
-| `toy_actions` | 右側動作按鈕台詞（egg/wand/whip/mouth/finger）；不啟用填 `null` |
+| `toy_actions` | 右側動作按鈕（egg/wand/whip/mouth/finger）；每項格式為 `{"emotion":"teasing","impulse":1,"vibrate":[30],"lines":["...","...","..."]}`；不啟用填 `null` |
+| `daily_selfie_enabled` / `weekly_video_enabled` / `outfit_rotation_enabled` / `sfw_paid_fallback` | JSON 布林值（`true`/`false`，不可加引號）：每日自拍、每週影片、每日換衣、情感支援模式可否使用付費後備 |
+| `summary_prompt` / `memory_heading` / `summary_heading` / `old_summary_label` / `recent_label` / `user_label` / `key_limit_error` / `paid_cap_error` | 摘要、記憶標題與付費後備錯誤訊息的在地化文字；請以對話語言填寫，否則使用英文預設 |
 | `timezone` / `selfie_time` / `video_days` | 時區、自拍派送時間（如 `22:00`）、影片派送星期（如 `"3,6"` = 星期三、六） |
 | `worker_name` / `database_name` / `database_id` | Worker 與 D1 名稱；`database_id` 在第 4 節建立 D1 後填入 |
 | 對話模型欄位 | 見第 3 節 |
@@ -367,3 +369,5 @@ COMPANION_URL=https://<你的網址> UPLOAD_TOKEN=<你的token> \
 secrets 與資產，只套用新程式碼與 additive 資料庫變更，對話、長期
 記憶、媒體池與 PIN 均會保留。新功能若需要新圖片／影片，補齊後
 按第 6 節位置放入或直傳；不補齊則應關閉該功能，避免缺圖造成錯誤。
+
+**私隱：**切勿將已設定的副本推送至公開儲存庫，其中包含個人化台詞與私人角色／成人資產；備份請使用私人儲存庫。

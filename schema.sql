@@ -191,3 +191,12 @@ BEGIN SELECT RAISE(ABORT, 'login guard rejected'); END;
 CREATE TRIGGER IF NOT EXISTS trg_login_guard_update BEFORE UPDATE ON login_guard
 WHEN LENGTH(NEW.bucket) > 128 OR NEW.fail_count < 0 OR NEW.fail_count > 10000
 BEGIN SELECT RAISE(ABORT, 'login guard rejected'); END;
+CREATE TRIGGER IF NOT EXISTS trg_usage_guard_update BEFORE UPDATE ON usage
+WHEN LENGTH(NEW.model) > 128 OR NEW.paid NOT IN (0,1)
+  OR LENGTH(NEW.date_hkt) != 10 OR LENGTH(NEW.month_hkt) != 7
+  OR COALESCE(NEW.prompt_tokens,0) < 0 OR COALESCE(NEW.prompt_tokens,0) > 10000000
+  OR COALESCE(NEW.completion_tokens,0) < 0 OR COALESCE(NEW.completion_tokens,0) > 10000000
+BEGIN SELECT RAISE(ABORT, 'usage rejected'); END;
+CREATE TRIGGER IF NOT EXISTS trg_debug_guard_update BEFORE UPDATE ON debug_logs
+WHEN LENGTH(NEW.level) > 10 OR LENGTH(NEW.event) > 80 OR LENGTH(NEW.detail) > 500
+BEGIN SELECT RAISE(ABORT, 'log too large'); END;

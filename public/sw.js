@@ -1,5 +1,5 @@
 // Basic offline shell cache. /api/* is NEVER cached (private chat + media).
-const CACHE = "companion-shell-v90";
+const CACHE = "companion-shell-v92";
 const SHELL = [
   "/", "/index.html", "/app.js?v=90", "/styles.css?v=90",
   "/manifest.webmanifest", "/assets/hi/master.webp",

@@ -17,7 +17,7 @@ chunked through a chat/connector write). Files whose base64 exceeds the
 endpoint limit are sent as append chunks to a temp path, then atomically
 renamed over the target. Exits non-zero if any file fails.
 """
-import base64, json, os, re, sys, urllib.request, urllib.error
+import base64, json, os, re, sys, urllib.parse, urllib.request, urllib.error
 from pathlib import Path
 
 BASE = os.environ.get("COMPANION_URL", "").rstrip("/")
@@ -27,6 +27,9 @@ CHUNK = 600_000  # base64 chars per request, under the 900k endpoint cap
 
 if not BASE or not TOKEN:
     sys.exit("set COMPANION_URL and UPLOAD_TOKEN env vars (your own deployment)")
+_u = urllib.parse.urlparse(BASE)
+if _u.scheme != "https" and _u.hostname not in ("localhost", "127.0.0.1", "::1"):
+    sys.exit("COMPANION_URL must be https:// (the upload token must not travel in plaintext)")
 
 def served_path(path):
     parts = path.resolve().parts
@@ -34,8 +37,8 @@ def served_path(path):
         # Last occurrence: the kit may itself live under a folder named public.
         idx = len(parts) - 1 - parts[::-1].index("public")
         rel = Path(*parts[idx + 1:])
-        return "/" + rel.as_posix()
-    return "/assets/" + path.name
+        return "/" + rel.with_suffix(rel.suffix.lower()).as_posix()
+    return "/assets/" + path.name.lower()
 
 def post(payload):
     req = urllib.request.Request(
@@ -43,10 +46,12 @@ def post(payload):
         data=json.dumps(payload).encode(), method="POST",
         headers={"content-type": "application/json", "x-upload-token": TOKEN})
     try:
-        with urllib.request.urlopen(req) as r:
+        with urllib.request.urlopen(req, timeout=60) as r:
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode()
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        return 0, f"network error: {e}"
 
 def upload(path):
     target = served_path(path)
@@ -87,6 +92,12 @@ def main():
             print(f"SKIP {arg}: not a supported file/dir")
     if not files:
         sys.exit("no supported asset files found")
+    seen = {}
+    for f in files:
+        tgt = served_path(f)
+        if tgt in seen:
+            sys.exit(f"duplicate target {tgt}: {seen[tgt]} and {f} would overwrite each other; upload them separately")
+        seen[tgt] = f
     failed = 0
     for f in files:
         target, status, text = upload(f)

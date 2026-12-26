@@ -13,3 +13,7 @@ node_modules/
 *.log
 .DS_Store
 .env
+# Generated/private companion assets: never push a configured copy.
+public/assets/*
+!public/assets/README.txt
+manifest.json

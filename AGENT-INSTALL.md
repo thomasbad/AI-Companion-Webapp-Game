@@ -315,8 +315,10 @@ Guided generation workflow when either answer was yes:
   level) target 12; 5s videos target 5. Upload with scripts/seed-pool.py.
 - **Sex mode** (adult, optional): 22 POV clips named by slug in SEX_MODES,
   seamless loop, HEVC/H.264 faststart, correct aspect ratio, <700KB each
-  if stored via upload endpoint or any size as static files under
-  public/assets/sex/.
+  if stored via upload endpoint (seed-assets.py rejects base64 over
+  1,000,000 chars, roughly >750KB files) or any size as static files
+  under public/assets/sex/ — but then do NOT batch-upload that folder
+  with seed-assets.py; deploy them as static assets and verify playback.
 
 File naming (public/assets/) — MANUAL-INSTALL.md (English default;
 MANUAL-INSTALL.zh-TW.md in Traditional Chinese) section 6 has the full
@@ -395,7 +397,7 @@ the following `wrangler deploy` replaces the placeholder. Deploy prints their UR
   request, prints a per-file result and exits non-zero on any failure —
   re-run it for failures only; re-uploading the same path overwrites.
   Confirm the final line reports every file uploaded before verifying.
-- Pool: `COMPANION_URL=<their url> UPLOAD_TOKEN=<token> python3 scripts/seed-pool.py selfie file.webp "variety json"` (see script header).
+- Pool: `COMPANION_URL=<their url> UPLOAD_TOKEN=<token> python3 scripts/seed-pool.py selfie file.webp  # optional variety tags via manifest.json next to the files` (see script header).
 - Verify with the user on their phone: open URL → PIN login → character
   visible, breathing/blinking → send a chat message, reply in the dialogue
   language with correct name/address → tap character → outfit button →
@@ -617,7 +619,9 @@ language:
 ## Rules that protect your user
 
 - Their accounts only; never deploy to, or ask for, the sharer's accounts.
-- Secrets never in chat, config, git, or screenshots.
+- Secrets never in chat, config, git, or screenshots. Never push a
+  configured copy to a public repo: it contains personalised lines and
+  private character/adult assets. Back it up only in a private repo.
 - Quote generation cost + cap before generating; stop before exceeding.
 - Deliver every generated image/video for their inspection, even flawed
   ones, with problems stated; never silently delete.

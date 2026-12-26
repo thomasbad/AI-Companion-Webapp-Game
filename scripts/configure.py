@@ -20,6 +20,11 @@ cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
 
 mode = str(cfg.get("mode", "sfw")).lower()
 assert mode in ("sfw", "nsfw"), "mode must be 'sfw' or 'nsfw'"
+for _k in ("sex_mode_enabled", "toy_buttons_enabled", "bust_jiggle_enabled",
+           "outfit_rotation_enabled", "daily_selfie_enabled",
+           "weekly_video_enabled", "sfw_paid_fallback"):
+    assert cfg.get(_k) is None or isinstance(cfg[_k], bool), \
+        f"{_k} must be true/false (JSON boolean), not {cfg.get(_k)!r}"
 if mode == "sfw":
     # SFW mode: adult features off and hidden (toy buttons, sex mode, recall)
     cfg["sex_mode_enabled"] = False
@@ -49,7 +54,11 @@ else:
     fallback_models = ",".join(filter(None, [
         cfg.get("fallback_model", "cognitivecomputations/dolphin-mistral-24b-venice-edition"),
         cfg.get("fallback_model_2", "thedrummer/cydonia-24b-v4.1")]))
-assert primary_models.strip(), "primary_models must list at least one model"
+assert isinstance(primary_models, str) and any(m.strip() for m in primary_models.split(",")), \
+    "primary_models must list at least one model"
+assert isinstance(nsfw_models, str) and any(m.strip() for m in nsfw_models.split(",")), \
+    "nsfw_models must list at least one model"
+assert isinstance(fallback_models, str), "fallback_models must be a comma-separated string"
 if chat_provider == "openai-compatible":
     _or_defaults = ("cognitivecomputations/dolphin-mistral-24b-venice-edition", "thedrummer/cydonia-24b-v4.1")
     for _label, _models in (("primary_models", primary_models), ("nsfw_models", nsfw_models),
@@ -59,6 +68,9 @@ if chat_provider == "openai-compatible":
             f"{_label} still contains OpenRouter model ids; set models for your provider (or fallback_models to \"\" for none)"
 chat_extra_headers = cfg.get("chat_extra_headers") or {}
 assert isinstance(chat_extra_headers, dict), "chat_extra_headers must be an object"
+for _hv in [cfg.get("chat_auth_prefix", "Bearer ")] + list(chat_extra_headers.values()):
+    assert isinstance(_hv, str) and not any(ord(c) < 32 or ord(c) == 127 for c in _hv), \
+        "chat_auth_prefix/chat_extra_headers values must be strings without control characters"
 
 # Fail before mutating any template file if key fields are still placeholders.
 assert re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
@@ -67,7 +79,8 @@ assert re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4
 assert cfg.get("system_prompt") and not str(cfg["system_prompt"]).startswith("REPLACE"), \
     "system_prompt missing: write the full character prompt in config.json first"
 for _k in ("worker_name", "database_name"):
-    assert re.fullmatch(r"[a-z0-9][a-z0-9-]*", str(cfg.get(_k, "ai-companion"))), f"bad {_k}: use lowercase letters, digits and hyphens"
+    assert re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", str(cfg.get(_k, "ai-companion"))), \
+        f"bad {_k}: 1-63 chars, lowercase letters/digits/hyphens, not ending in a hyphen"
 if cfg.get("bust_jiggle_enabled"):
     _centers = cfg.get("bust_centers") or {}
     assert _centers.get("master"), "bust_jiggle_enabled requires calibrated bust_centers.master (AGENT-INSTALL.md Step 6)"
@@ -90,6 +103,14 @@ if isinstance(_plan, dict) and _plan.get("extra_outfits") is not None:
     assert int(_plan["extra_outfits"]) == len(outfits) - 1, \
         "asset_plan.extra_outfits does not match outfits list length - 1"
 assert len(set(outfits)) == len(outfits), "outfits must not contain duplicates"
+_variants_all = ["expr-happy","expr-teasing","expr-shy","expr-pout","expr-love","expr-sleepy",
+                 "pose-lean","pose-hair","pose-kneel","pose-side","pose-lie","pose-stretch"]
+_stems = []
+for _o in outfits:
+    _bases = [_o] + [f"{_o}-{_v}" if _o != "master" else _v for _v in _variants_all]
+    _stems += _bases + [f"{_b}-closed" for _b in _bases]
+assert len(set(_stems)) == len(_stems), \
+    "outfit slugs collide with generated variant/closed-eye filenames (e.g. 'maid' + 'maid-closed')"
 if cfg.get("bust_jiggle_enabled"):
     _centers = cfg.get("bust_centers") or {}
     _plan = cfg.get("asset_plan") if isinstance(cfg.get("asset_plan"), dict) else {}
@@ -105,6 +126,8 @@ if cfg.get("bust_jiggle_enabled"):
     assert not _missing, ("bust_jiggle_enabled requires calibrated bust_centers for every "
                           f"outfit/variant; missing: {', '.join(_missing[:8])} (calibrate-bust.py)")
 assert isinstance(name, str) and name.strip(), "companion_name required"
+assert not re.search(r"__[A-Z_]+__", name + str(app_name)), \
+    "companion_name/app_name must not contain __PLACEHOLDER__ tokens"
 assert isinstance(app_name, str) and app_name.strip(), "app_name required"
 # Validate/default every field used below BEFORE writing any file, so a bad
 # config cannot half-configure the copy and brick the one-shot template.
@@ -147,6 +170,13 @@ if mode == "nsfw" and cfg.get("toy_buttons_enabled", True):
             and all(isinstance(x, str) and x for x in _v["lines"]), f"toy_actions.{_k}.lines must be non-empty strings"
         assert _v.get("emotion", "teasing") in ("neutral","happy","teasing","shy","jealous","submissive","sleepy"), \
             f"toy_actions.{_k}.emotion is not a known emotion"
+        assert isinstance(_v.get("impulse", 1), (int, float)) and not isinstance(_v.get("impulse"), bool), \
+            f"toy_actions.{_k}.impulse must be a number"
+        assert isinstance(_v.get("vibrate", []), list) and all(
+            isinstance(x, (int, float)) and not isinstance(x, bool) and x >= 0
+            for x in _v.get("vibrate", [])), \
+            f"toy_actions.{_k}.vibrate must be a list of non-negative numbers"
+        _v.setdefault("impulse", 1); _v.setdefault("vibrate", [30])
 for _k in ("extra_nsfw_keywords", "extra_refusal_phrases"):
     assert cfg.get(_k) is None or (isinstance(cfg[_k], list)
            and all(isinstance(x, str) and x for x in cfg[_k])), f"{_k} must be a list of strings"
@@ -161,8 +191,9 @@ except (ZoneInfoNotFoundError, ValueError, KeyError):
     raise SystemExit(f"bad timezone: {cfg.get('timezone')!r} (use an IANA name, e.g. Asia/Hong_Kong)")
 assert re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(cfg.get("selfie_time", "22:00"))), \
     "selfie_time must be HH:MM (00:00-23:59)"
-assert all(re.fullmatch(r"[0-6]", d.strip()) for d in str(cfg.get("video_days", "3,6")).split(",") if d.strip()), \
-    "video_days must be comma-separated weekdays 0-6 (0=Sunday)"
+_vd = [d.strip() for d in str(cfg.get("video_days", "3,6")).split(",") if d.strip()]
+assert _vd and len(set(_vd)) == len(_vd) and all(re.fullmatch(r"[0-6]", d) for d in _vd), \
+    "video_days must be non-empty unique comma-separated weekdays 0-6 (0=Sunday); use weekly_video_enabled=false to disable"
 for _k in ("paid_daily_cap", "paid_monthly_cap"):
     assert isinstance(cfg.get(_k, 50), int) and not isinstance(cfg.get(_k), bool) and cfg.get(_k, 50) >= 0, \
         f"{_k} must be a non-negative integer"
@@ -223,6 +254,25 @@ def pin_replace(t, js_strings=False):
              .replace("__PIN_LOCK_MINUTES__", esc(pin_text["lock_minutes"]))
              .replace("__PIN_LOCK_SECONDS__", esc(pin_text["lock_seconds"]))
              .replace("__LANG_TAG__", html.escape(str(cfg.get("lang_tag", "en")), quote=True)))
+
+# Snapshot every file configure may write; roll back on any failure so a
+# late error cannot brick the one-shot template half-configured.
+_TARGETS = ["src/character.js", "src/static.js", "src/index.js", "public/app.js",
+            "public/index.html", "public/manifest.webmanifest", "wrangler.toml"]
+_snapshot = {r: ((ROOT / r).read_bytes() if (ROOT / r).is_file() else None) for r in _TARGETS}
+for _r in _TARGETS:
+    assert not (ROOT / _r).is_dir(), f"{_r} is a directory; remove it before configuring"
+def _rollback(exc_type, exc, tb):
+    for _r, _data in _snapshot.items():
+        try:
+            if _data is None:
+                (ROOT / _r).unlink(missing_ok=True)
+            else:
+                (ROOT / _r).write_bytes(_data)
+        except OSError:
+            pass
+    sys.__excepthook__(exc_type, exc, tb)
+sys.excepthook = _rollback
 
 # ---- src/character.js : generated from config (agent writes the prompt in
 # the user's dialogue language; see AGENT-INSTALL.md step 3)

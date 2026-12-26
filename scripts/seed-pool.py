@@ -11,13 +11,16 @@ Files must be <700KB. Optional variety tags: put manifest.json next to the
 files: [{"name": "file1.webp", "variety": {"outfit": "...", "scene": "...",
 "action": "..."}}] - used to avoid repeat-feeling deliveries.
 """
-import json, os, sys, urllib.request, uuid
+import json, os, sys, urllib.error, urllib.parse, urllib.request, uuid
 from pathlib import Path
 
 BASE = os.environ.get("COMPANION_URL", "").rstrip("/")
 TOKEN = os.environ.get("UPLOAD_TOKEN", "")
 if not BASE or not TOKEN:
     sys.exit("set COMPANION_URL and UPLOAD_TOKEN env vars (your own deployment)")
+_u = urllib.parse.urlparse(BASE)
+if _u.scheme != "https" and _u.hostname not in ("localhost", "127.0.0.1", "::1"):
+    sys.exit("COMPANION_URL must be https:// (the upload token must not travel in plaintext)")
 
 MIMES = {".webp": "image/webp", ".png": "image/png", ".jpg": "image/jpeg",
          ".jpeg": "image/jpeg", ".mp4": "video/mp4", ".webm": "video/webm"}
@@ -38,32 +41,44 @@ def upload(kind, path, variety):
         headers={"content-type": f"multipart/form-data; boundary={boundary}",
                  "x-upload-token": TOKEN})
     try:
-        with urllib.request.urlopen(req) as r:
+        with urllib.request.urlopen(req, timeout=60) as r:
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode()
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        return 0, f"network error: {e}"
 
 def main():
     if len(sys.argv) < 3 or sys.argv[1] not in ("selfie", "video"):
         sys.exit(__doc__)
     kind, files = sys.argv[1], [Path(f) for f in sys.argv[2:]]
-    manifest = {}
-    mp = files[0].resolve().parent / "manifest.json"
-    if mp.exists():
-        try:
-            entries = json.loads(mp.read_text())
-            manifest = {m["name"]: m.get("variety", {}) for m in entries
-                        if isinstance(m, dict) and isinstance(m.get("name"), str)}
-        except (ValueError, TypeError, AttributeError) as e:
-            sys.exit(f"bad manifest.json next to the files: {e} "
-                     '(expected [{"name": "file.webp", "variety": {...}}])')
+    manifests = {}
+    def variety_for(f):
+        d = f.resolve().parent
+        if d not in manifests:
+            mp = d / "manifest.json"
+            manifests[d] = {}
+            if mp.exists():
+                try:
+                    entries = json.loads(mp.read_text(encoding="utf-8"))
+                    manifests[d] = {m["name"]: m.get("variety", {}) for m in entries
+                                    if isinstance(m, dict) and isinstance(m.get("name"), str)}
+                except (ValueError, TypeError, AttributeError) as e:
+                    sys.exit(f"bad manifest.json in {d}: {e} "
+                             '(expected [{"name": "file.webp", "variety": {...}}])')
+        return manifests[d].get(f.name, {})
     failed = 0
     for f in files:
         if not f.is_file():
             print(f"SKIP {f}: not a file"); failed += 1; continue
+        _exts = {".webp", ".png", ".jpg", ".jpeg"} if kind == "selfie" else {".mp4", ".webm"}
+        if f.suffix.lower() not in _exts:
+            print(f"SKIP {f.name}: {kind} needs {'/'.join(sorted(_exts))}"); failed += 1; continue
+        if f.stat().st_size == 0:
+            print(f"SKIP {f.name}: empty file"); failed += 1; continue
         if f.stat().st_size >= 700000:
             print(f"SKIP {f.name}: >=700KB, compress first"); failed += 1; continue
-        status, text = upload(kind, f, manifest.get(f.name, {}))
+        status, text = upload(kind, f, variety_for(f))
         print(f"{f.name}: HTTP {status} {text[:120]}")
         # 409 = identical file already pooled; re-running is idempotent.
         failed += status not in (200, 201, 409)

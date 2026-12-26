@@ -37,7 +37,7 @@ def grid(paths, outdir):
         sheet(items[i:i+12], outdir / f"bust-grid-{i//12+1}.jpg")
 
 def check(config, assets, outdir):
-    cfg = json.loads(Path(config).read_text()); centers = cfg.get("bust_centers") or {}
+    cfg = json.loads(Path(config).read_text(encoding="utf-8")); centers = cfg.get("bust_centers") or {}
     assert cfg.get("bust_jiggle_enabled") and centers.get("master"), "enable jiggle + master centre first"
     outdir.mkdir(parents=True, exist_ok=True); items = []; missing = []
     for name, vals in sorted(centers.items()):
