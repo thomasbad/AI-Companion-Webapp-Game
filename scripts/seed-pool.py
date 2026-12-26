@@ -47,11 +47,17 @@ def main():
     mp = files[0].resolve().parent / "manifest.json"
     if mp.exists():
         manifest = {m["name"]: m.get("variety", {}) for m in json.loads(mp.read_text())}
+    failed = 0
     for f in files:
+        if not f.is_file():
+            print(f"SKIP {f}: not a file"); failed += 1; continue
         if f.stat().st_size >= 700000:
-            print(f"SKIP {f.name}: >=700KB, compress first"); continue
+            print(f"SKIP {f.name}: >=700KB, compress first"); failed += 1; continue
         status, text = upload(kind, f, manifest.get(f.name, {}))
         print(f"{f.name}: HTTP {status} {text[:120]}")
+        failed += status not in (200, 201)
+    print(f"done: {len(files) - failed}/{len(files)} uploaded")
+    sys.exit(1 if failed else 0)
 
 if __name__ == "__main__":
     main()

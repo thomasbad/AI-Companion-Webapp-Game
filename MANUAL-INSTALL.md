@@ -217,6 +217,8 @@ with extra hands, missing limbs or deformed fingers. Asset upload only
 accepts WebP/PNG/JPG/MP4 whose content matches the extension, at most
 about 1,000,000 base64 characters (about 750KB) each — compress first.
 
+Private assets under `public/assets/` are still login-protected: configure.py routes `/assets/*` through the Worker first (only the login portrait, background and icons are public).
+
 ### 6.1 Required files
 
 | Local location | Function |

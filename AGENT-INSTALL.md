@@ -218,9 +218,13 @@ get explicit confirmation before generating anything.
   / `chat_extra_headers` for providers needing non-Bearer auth.
 - Timezone, selfie time, video days, paid caps.
 
-If bust jiggle was chosen, generate the master/variant images and calibrate `bust_centers` first (Step 6 calibration), then run `python3 scripts/configure.py` (once, on this fresh copy). It
-generates src/character.js, patches names/language/outfits/blink defaults,
-and writes wrangler.toml + manifest. Verify: `node --check public/app.js`,
+Do NOT run configure.py yet: it refuses placeholder `database_id` /
+`system_prompt`, and bust calibration (Step 6) must be in config first.
+Run it once, on this fresh copy, after Step 5 (database created, id in
+config.json) and Step 6 (assets generated; bust centres calibrated if
+chosen), immediately before Step 7 deploy. It generates
+src/character.js, patches names/language/outfits/blink defaults, and
+writes wrangler.toml + manifest. Verify: `node --check public/app.js`,
 `node --check src/index.js` (or your runtime's syntax check).
 
 ## Step 4 — Accounts (hand-hold registration; user types secrets)
@@ -249,8 +253,7 @@ the user, or into their own password manager.
 
 ```
 wrangler d1 create ai-companion        # note the database_id it prints
-# put database_id into config.json, re-run is NOT possible after configure;
-# instead edit wrangler.toml database_id directly
+# put database_id into config.json now (configure.py refuses placeholders)
 wrangler d1 execute ai-companion --remote --file=./schema.sql
 ```
 
@@ -355,9 +358,11 @@ phone — sandbox checks do not prove phone behaviour. Risky display changes:
 test page first, integrate after their phone test passes, then delete the
 test page.
 
-## Step 7 — Secrets + deploy
+## Step 7 — Configure, secrets + deploy
 
 ```
+python3 scripts/configure.py   # once, fresh copy; after Steps 5-6
+node --check public/app.js && node --check src/index.js
 wrangler secret put CHAT_API_KEY       # user pastes their provider key
 # (existing installs: OPENROUTER_API_KEY is still accepted as fallback)
 wrangler secret put APP_PIN              # user types their chosen PIN

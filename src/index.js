@@ -20,7 +20,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 //   compatible endpoint, a self-hosted gateway, ...). The API key secret
 //   is CHAT_API_KEY (OPENROUTER_API_KEY is still accepted as a fallback
 //   so existing installations keep working unchanged).
-const WORKER_VERSION = "v86";
+const WORKER_VERSION = "v90";
 // Bounded debug log (ring buffer in D1): at most 300 rows, each detail
 // truncated to 500 chars, so the table stays under ~200KB forever.
 // Never log chat text, PINs, tokens, or API keys.
@@ -1324,7 +1324,7 @@ async function handleApi(request, env, url) {
   }
   if (path === "/api/facts" && method === "POST") {
     const text = typeof jsonBody?.text === "string" ? sanitizeMemoryText(jsonBody.text) : "";
-    if (!text && !continueMode) return err("text required");
+    if (!text) return err("text required");
     const factCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM facts").first();
     if ((factCount?.n || 0) >= 500) return err("facts quota reached", 507);
     const inserted = await env.DB.prepare(

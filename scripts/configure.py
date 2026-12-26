@@ -39,6 +39,21 @@ assert primary_models.strip(), "primary_models must list at least one model"
 chat_extra_headers = cfg.get("chat_extra_headers") or {}
 assert isinstance(chat_extra_headers, dict), "chat_extra_headers must be an object"
 
+# Fail before mutating any template file if key fields are still placeholders.
+assert cfg.get("database_id") and "REPLACE" not in str(cfg["database_id"]), \
+    "database_id missing: create the D1 database first and put its id in config.json"
+assert cfg.get("system_prompt") and not str(cfg["system_prompt"]).startswith("REPLACE"), \
+    "system_prompt missing: write the full character prompt in config.json first"
+for _k in ("worker_name", "database_name"):
+    assert re.fullmatch(r"[a-z0-9][a-z0-9-]*", str(cfg.get(_k, "ai-companion"))), f"bad {_k}: use lowercase letters, digits and hyphens"
+if cfg.get("bust_jiggle_enabled"):
+    _centers = cfg.get("bust_centers") or {}
+    assert _centers.get("master"), "bust_jiggle_enabled requires calibrated bust_centers.master (AGENT-INSTALL.md Step 6)"
+    for _key, _vals in _centers.items():
+        assert isinstance(_vals, list) and len(_vals) == 4 and all(isinstance(v,(int,float)) and 0 <= v <= 1 for v in _vals), f"bad bust center {_key}: {_vals}"
+if (ROOT / "src/character.js").exists() or "__COMPANION_NAME__" not in (ROOT / "public/app.js").read_text(encoding="utf-8"):
+    raise SystemExit("configure.py has already run on this copy: start from a fresh unzip/clone and re-apply config.json (see upgrade guide)")
+
 name = cfg["companion_name"]
 app_name = cfg.get("app_name") or name
 outfits = cfg.get("outfits") or ["master"]
@@ -147,7 +162,16 @@ def fix_app(t):
     if cfg.get("emotion_labels"):
         t = re.sub(r"const EMOTION_LABELS = \{.*?\};",
                    f"const EMOTION_LABELS = {js(cfg['emotion_labels'])};", t, flags=re.S)
-    if cfg.get("toy_actions"):
+    if mode == "sfw" or not cfg.get("toy_buttons_enabled", True):
+        i = t.index("const TOY_ACTIONS"); j = t.index("{", i); depth = 0; k = j
+        while True:
+            if t[k] == "{": depth += 1
+            elif t[k] == "}":
+                depth -= 1
+                if depth == 0: break
+            k += 1
+        t = t[:j] + "{}" + t[k+1:]
+    elif cfg.get("toy_actions"):
         # TOY_LINES block: replace whole object literal by brace matching
         i = t.index("const TOY_ACTIONS")
         j = t.index("{", i); depth = 0; k = j
@@ -196,7 +220,7 @@ def fix_html(t):
         t = t.replace(src, dst)
     return pin_replace(t)
 patch("public/index.html", fix_html)
-patch("public/sw.js", lambda t: re.sub(r"companion-shell-v\d+", "companion-shell-v1", t))
+# Keep the kit shell cache version: resetting it would defeat upgrade cache-busting.
 
 # ---- manifest + wrangler
 (ROOT / "public/manifest.webmanifest").write_text(json.dumps({
@@ -221,7 +245,7 @@ workers_dev = true
 [assets]
 directory = "./public"
 binding = "ASSETS"
-run_worker_first = ["/api/*"]
+run_worker_first = ["/api/*", "/assets/*"]
 
 [triggers]
 crons = ["0 * * * *"]
@@ -235,23 +259,23 @@ database_id = "{cfg.get('database_id', 'REPLACE_WITH_YOUR_D1_DATABASE_ID')}"
 # OPENROUTER_API_KEY also accepted), APP_PIN, SESSION_SECRET, UPLOAD_TOKEN.
 # Never put secret values in this file.
 [vars]
-CONTENT_MODE = "{mode}"
-CHAT_PROVIDER = "{chat_provider}"
-CHAT_BASE_URL = "{chat_base_url}"
-PRIMARY_MODELS = "{primary_models}"
-NSFW_MODELS = "{nsfw_models}"
-FALLBACK_MODELS = "{fallback_models}"
-CHAT_AUTH_HEADER = "{cfg.get('chat_auth_header', 'authorization')}"
-CHAT_AUTH_PREFIX = "{cfg.get('chat_auth_prefix', 'Bearer ')}"
+CONTENT_MODE = {json.dumps(mode)}
+CHAT_PROVIDER = {json.dumps(chat_provider)}
+CHAT_BASE_URL = {json.dumps(chat_base_url)}
+PRIMARY_MODELS = {json.dumps(primary_models)}
+NSFW_MODELS = {json.dumps(nsfw_models)}
+FALLBACK_MODELS = {json.dumps(fallback_models)}
+CHAT_AUTH_HEADER = {json.dumps(cfg.get('chat_auth_header', 'authorization'))}
+CHAT_AUTH_PREFIX = {json.dumps(cfg.get('chat_auth_prefix', 'Bearer '))}
 CHAT_EXTRA_HEADERS = {json.dumps(json.dumps(chat_extra_headers, ensure_ascii=False))}
-FREE_MODELS = "{primary_models}"
-NSFW_FREE_MODELS = "{nsfw_models}"
-FALLBACK_MODEL = "{fallback_models.split(',')[0]}"
-FALLBACK_MODEL_2 = "{fallback_models.split(',')[1] if ',' in fallback_models else ''}"
+FREE_MODELS = {json.dumps(primary_models)}
+NSFW_FREE_MODELS = {json.dumps(nsfw_models)}
+FALLBACK_MODEL = {json.dumps(fallback_models.split(',')[0])}
+FALLBACK_MODEL_2 = {json.dumps(fallback_models.split(',')[1] if ',' in fallback_models else '')}
 PAID_DAILY_CAP = "{cfg.get('paid_daily_cap', 50)}"
 PAID_MONTHLY_CAP = "{cfg.get('paid_monthly_cap', 500)}"
-SELFIE_TIME = "{cfg.get('selfie_time', '22:00')}"
-VIDEO_DAYS = "{cfg.get('video_days', '3,6')}"
+SELFIE_TIME = {json.dumps(cfg.get('selfie_time', '22:00'))}
+VIDEO_DAYS = {json.dumps(cfg.get('video_days', '3,6'))}
 ''', encoding="utf-8")
 
 print(f"Configured '{name}' ({app_name}), mode={mode}, outfits={outfits}, "

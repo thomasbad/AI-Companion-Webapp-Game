@@ -17,7 +17,7 @@ endpoint (never chunked through a chat/connector write). Files whose
 base64 exceeds the endpoint limit are sent as append chunks of the same
 file. Exits non-zero if any file fails, after trying the rest.
 """
-import base64, json, os, sys, urllib.request, urllib.error
+import base64, json, os, re, sys, urllib.request, urllib.error
 from pathlib import Path
 
 BASE = os.environ.get("COMPANION_URL", "").rstrip("/")
@@ -47,8 +47,12 @@ def post(payload):
         return e.code, e.read().decode()
 
 def upload(path):
-    data = base64.b64encode(path.read_bytes()).decode()
     target = served_path(path)
+    if not re.fullmatch(r"/assets/[a-z0-9/_.-]+\.(webp|png|jpg|mp4)", target):
+        return target, 0, "bad served path: use lowercase letters/digits/-/_/. only"
+    data = base64.b64encode(path.read_bytes()).decode()
+    if len(data) > 1000000:
+        return target, 0, "too large: base64 exceeds 1,000,000 chars, compress first"
     chunks = [data[i:i + CHUNK] for i in range(0, len(data), CHUNK)] or [""]
     for i, chunk in enumerate(chunks):
         status, text = post({"path": target, "data": chunk,
