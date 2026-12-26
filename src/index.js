@@ -20,7 +20,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 //   compatible endpoint, a self-hosted gateway, ...). The API key secret
 //   is CHAT_API_KEY (OPENROUTER_API_KEY is still accepted as a fallback
 //   so existing installations keep working unchanged).
-const WORKER_VERSION = "v96";
+const WORKER_VERSION = "v97";
 // Bounded debug log (ring buffer in D1): at most 300 rows, each detail
 // truncated to 500 chars, so the table stays under ~200KB forever.
 // Never log chat text, PINs, tokens, or API keys.
@@ -980,6 +980,7 @@ async function finishChatAttempt(env, key, owner, ok) {
 }
 
 async function handleChat(request, env, body, ctx) {
+  const epochAtStart = await dataEpoch(env); // before dedupe/claim/insert
   const continueMode = body?.continue === true;
   const text = typeof body?.text === "string"
     ? body.text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim().slice(0, 4000) : "";
@@ -1020,8 +1021,13 @@ async function handleChat(request, env, body, ctx) {
   if (!continueMode && !userMsgId) {
     try {
       const inserted = await env.DB.prepare(
-        "INSERT INTO messages (role, text, client_id) VALUES ('user',?,?)",
-      ).bind(text, clientId).run();
+        "INSERT INTO messages (role, text, client_id) SELECT 'user',?,? WHERE " +
+        "COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key='data_epoch'),0) = ?",
+      ).bind(text, clientId, epochAtStart).run();
+      if (!inserted.meta?.changes) {
+        await finishChatAttempt(env, attemptKey, attemptOwner, false);
+        return err("conversation was cleared while sending; send again", 409);
+      }
       userMsgId = inserted.meta.last_row_id;
     } catch (e) {
       await finishChatAttempt(env, attemptKey, attemptOwner, false);
@@ -1032,7 +1038,6 @@ async function handleChat(request, env, body, ctx) {
     }
   }
 
-  const epochAtStart = await dataEpoch(env);
   const prompt = await buildPrompt(env);
   if (continueMode) {
     // Internal direction only — never stored as a user message. Reply in
@@ -1686,18 +1691,16 @@ async function handleApi(request, env, url, ctx) {
   if (path === "/api/status" && method === "GET") return handleStatus(env);
   if (path === "/api/debug-log" && method === "GET") return handleDebugLog(request, env);
   if (path === "/api/seen" && method === "POST") {
-    if (jsonBody && "ids" in jsonBody && !Array.isArray(jsonBody.ids)) {
+    if (!jsonBody || typeof jsonBody !== "object" || Array.isArray(jsonBody)
+      || !Array.isArray(jsonBody.ids)) {
       return err("ids must be an array");
     }
-    const ids = Array.isArray(jsonBody?.ids)
-      ? jsonBody.ids.filter((n) => Number.isInteger(n)).slice(0, 100) : null;
-    if (ids && ids.length) {
+    const ids = jsonBody.ids.filter((n) => Number.isInteger(n)).slice(0, 100);
+    if (ids.length) {
       await env.DB.prepare(
         `UPDATE deliveries SET seen=1 WHERE id IN
            (SELECT delivery_id FROM messages WHERE id IN (${ids.map(() => "?").join(",")}))`,
       ).bind(...ids).run();
-    } else if (!ids) {
-      await env.DB.prepare("UPDATE deliveries SET seen=1 WHERE seen=0").run();
     }
     return json({ ok: true });
   }

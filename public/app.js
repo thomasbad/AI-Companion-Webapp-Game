@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v96";
+const APP_VERSION = "v97";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -622,13 +622,14 @@ async function glShowInitial() {
   GL.cur = glUpload(currentSrc, img, 0); GL.next = null; GL.mix = 1; GL.ready = true;
   glFallback(false); glResize(); glLoadBlink();
 }
-function setExpressionSrc(src, poseIn) {
+function setExpressionSrc(src, poseIn, onFail) {
   if (!poseIn) currentPose = null;
-  if (src === currentSrc && !GL.next) return;
+  if (src === currentSrc && !GL.next) { exprToken += 1; return; }
   const token = ++exprToken;
   GL.blinkTarget = 0; GL.blinkMix = 0; // variant change: no blink residue over expr/pose
   loadVariant(src).then((img) => {
-    if (token !== exprToken || !img) return; // missing variant: keep current image
+    if (token !== exprToken) return;
+    if (!img) { if (onFail) onFail(); return; } // missing variant: keep current image
     setTimeout(() => {
       if (token !== exprToken) return;
       const fb = $("char-fallback"); if (fb) fb.src = src;
@@ -713,6 +714,14 @@ async function changeOutfit() {
   let next = currentOutfit;
   while (next === currentOutfit)
     next = OUTFIT_NAMES[Math.floor(Math.random() * OUTFIT_NAMES.length)];
+  // Commit outfit state only if its main image actually loads, so an
+  // incomplete install cannot desync blink/pose paths from the display.
+  const mainImg = await loadVariant(outfitSrc(next));
+  if (!mainImg) {
+    outfitChanging = false; if (btn) btn.disabled = false;
+    toast("呢套衫嘅圖片未安裝好，換唔到。", false);
+    return;
+  }
   currentOutfit = next; MASTER = outfitSrc(next);
   window.__companionOutfit = next; poseIndex = -1; currentPose = null;
   try { localStorage.setItem("companion-outfit-override",
@@ -1780,13 +1789,13 @@ $("logout-btn").addEventListener("click", async () => {
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=96", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=97", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v96"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v97"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v96", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v97", "1"); } catch (e) {}
       location.reload();
     }
   });
