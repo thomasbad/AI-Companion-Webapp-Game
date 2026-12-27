@@ -107,6 +107,11 @@ The program supports:
   reply about 35 seconds; HTTP 429 cools a model down for 10 minutes.
   Summaries are free-only; paid caps default to 10/day and 100/month.
   Set a low OpenRouter key limit such as US$1 to preserve credit.
+  For Taiwan Traditional Chinese (`zh-TW`/`zh-Hant-TW`), the default
+  also adds Taiwan style examples to the prompt, runs Particle at
+  temperature 0.6, quality-gates drift/repetition/punctuation, rewrites
+  flagged free replies once with Venice free, and Taiwan-normalizes old
+  assistant context and summaries with a mainland-to-Taiwan glossary.
 - **`openai-compatible`**: any provider exposing an OpenAI-compatible
   `POST {base_url}/chat/completions` endpoint.
 

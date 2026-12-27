@@ -663,6 +663,16 @@ only tell the user it exists and how to use it.
   Summaries never spend paid credit. Paid caps default to 10/day and
   100/month. Debug metrics record route/model/latency/length/outcome only,
   never chat content.
+- Taiwan Traditional Chinese quality pipeline (default when
+  `lang_tag` is zh-TW/zh-Hant-TW): configure.py inserts Taiwan style
+  examples into the system prompt; Particle runs at temperature 0.6;
+  a stricter gate flags Simplified/Cantonese drift, mainland terms,
+  weird glyphs, repetition, abnormal punctuation, overlong sentences
+  and broken `*action*` marks. A flagged free reply is rewritten once
+  by Venice Uncensored free (temperature 0.45, meaning/actions/tags
+  preserved) before moving to the next model. Old assistant context,
+  facts and summaries are Taiwan-normalized before re-entering the
+  prompt, and a Taiwan glossary maps mainland terms to Taiwan usage.
 - A US$0 per-key OpenRouter limit blocks paid models. Surface that error;
   do not present it as a companion refusal.
 

@@ -98,6 +98,10 @@ cp config.example.json config.json
   12 秒，整體回覆約 35 秒；HTTP 429 令該模型冷卻 10 分鐘。摘要只用
   免費模型；付費上限預設每日 10 次、每月 100 次。建議把 OpenRouter
   key 上限設為 US$1，以保留 credit。
+  台灣繁體中文（`zh-TW`／`zh-Hant-TW`）另有預設質素流程：提示詞加入
+  台灣語氣範例句、Particle 溫度 0.6、檢查語言漂移／重複／標點，
+  有問題的免費回覆先由 Venice 免費版重寫一次，舊對話上下文與摘要
+  亦會以台灣詞彙表正規化。
 - **`openai-compatible`**：任何提供 OpenAI 相容
   `POST {base_url}/chat/completions` 接口的供應商。
 
