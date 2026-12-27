@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v117";
+const APP_VERSION = "v118";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -14,7 +14,10 @@ function normalizeTaiwanDialogue(input) {
   let text = String(input ?? "");
   if (!text) return text;
   const protectedWords = ["甘蔗", "蔗糖", "蔗汁", "蔗渣", "食物", "食品", "飲食",
-    "點頭", "重點", "觀點", "左手", "左右", "左邊", "架車", "書架"];
+    "點頭", "重點", "觀點", "左手", "左右", "左邊", "架車", "書架",
+    "關係", "係數", "細心", "細胞", "細菌", "細節", "仔細", "明細",
+    "食堂", "食譜", "食慾", "飲料", "飲水", "講座", "講義", "演講", "錫箔",
+    "皇太后", "皇后", "太后", "王后", "天后", "后宮", "母后", "賽車后", "美后", "后里", "后壁", "后龍", "亞后", "季后", "田徑后", "體操后", "冰后", "雪后", "戲后", "劇后", "琴后", "棋后", "球后", "泳后", "拳后", "劍后", "新后", "后冠", "后位", "封后", "立后", "影后", "歌后", "視后", "舞后", "花后", "后妃", "后羿", "后土", "后稷", "食指", "食道", "飲品", "飲用", "講師", "講台", "錫紙", "細緻", "細膩"];
   const saved = [];
   for (const w of protectedWords) {
     if (text.includes(w)) {
@@ -24,6 +27,7 @@ function normalizeTaiwanDialogue(input) {
     }
   }
   const rules = [
+    [/唔好意思/g, "不好意思"], [/唔該晒/g, "非常感謝"], [/唔該/g, "麻煩"],
     // Mainland / non-Taiwan vocabulary -> Taiwan usage.
     [/視頻通話/g, "視訊通話"], [/視頻/g, "影片"], [/質量/g, "品質"],
     [/默認/g, "預設"], [/軟件/g, "軟體"], [/硬件/g, "硬體"],
@@ -34,7 +38,7 @@ function normalizeTaiwanDialogue(input) {
     [/方便麵/g, "泡麵"], [/土豆/g, "馬鈴薯"], [/西紅柿/g, "番茄"],
     [/酸奶/g, "優格"], [/奶酪/g, "起司"], [/服務員/g, "服務生"],
     [/小夥伴/g, "朋友"], [/靠譜/g, "可靠"], [/給力/g, "厲害"],
-    [/立馬/g, "馬上"], [/啥/g, "什麼"], [/咋/g, "怎麼"],
+    [/立馬/g, "馬上"], [/啥/g, "什麼"], [/咋(?=回事|辦|樣|了)/g, "怎麼"],
     [/咋回事/g, "怎麼回事"], [/咋辦/g, "怎麼辦"],
     // Simplified Chinese -> Taiwan Traditional Chinese.
     [/我们/g, "我們"], [/你们/g, "你們"], [/他们/g, "他們"], [/她们/g, "她們"],
@@ -70,12 +74,12 @@ function normalizeTaiwanDialogue(input) {
     [/唔要/g, "不要"], [/唔記得/g, "不記得"], [/唔理/g, "不理"], [/唔放/g, "不放"],
     [/唔停/g, "不停"], [/唔望/g, "不看"], [/唔走/g, "不走"], [/唔/g, "不"],
     [/冇事/g, "沒事"], [/冇問題/g, "沒問題"], [/冇辦法/g, "沒辦法"], [/冇/g, "沒有"],
-    [/喺度/g, "在這裡"], [/喺邊/g, "在哪裡"], [/喺/g, "在"], [/響度/g, "在這裡"],
+    [/喺邊度/g, "在哪裡"], [/喺邊個/g, "在哪個"], [/喺度/g, "在這裡"], [/喺邊/g, "在哪裡"], [/喺/g, "在"], [/響度/g, "在這裡"],
     [/嗰個/g, "那個"], [/嗰度/g, "那裡"], [/嗰邊/g, "那邊"], [/嗰陣/g, "那時候"],
     [/嗰啲/g, "那些"], [/嗰樣/g, "那樣"], [/嗰/g, "那"],
-    [/呢個/g, "這個"], [/呢度/g, "這裡"], [/呢邊/g, "這邊"], [/呢啲/g, "這些"],
+    [/喺邊度/g, "在哪裡"], [/邊度/g, "哪裡"], [/边度/g, "哪裡"], [/边个/g, "哪個"], [/毕业后|畢業后/g, "畢業後"], [/后边|後边/g, "後邊"], [/后头|後头/g, "後頭"], [/后备|後备/g, "後備"], [/后继|後继/g, "後繼"], [/后世/g, "後世"], [/后人/g, "後人"], [/后颈|後颈/g, "後頸"], [/后续|後续/g, "後續"], [/后发|後发/g, "後發"], [/后顾|後顾/g, "後顧"], [/后(?=面|果|台|期|起|年|日|生|知|浪|進|學|嗣|爹|爸|妻|来|來|悔|座|天|媽|妈|門|门|代|輩|辈|院|方|排|半|段|路|手|招|勁|劲|患|盾|援|勤|巷|街|窗|牆|墙|跟|腦|脑|背|腰|腿|腳|脚)/g, "後"], [/(?<=[之最然背饭飯以身门門前今往日事过過课課午酒雨雪車车房山屋戰战術术產产婚])后/g, "後"], [/宫/g, "宮"], [/应该/g, "應該"], [/愿意/g, "願意"], [/吃饭/g, "吃飯"], [/脑/g, "腦"], [/烦恼/g, "煩惱"], [/见/g, "見"], [/欢/g, "歡"], [/办/g, "辦"], [/邊個/g, "哪個"], [/做咩/g, "做什麼"], [/講咩/g, "說什麼"], [/謝謝/g, "謝謝"], [/谢谢/g, "謝謝"], [/快乐/g, "快樂"], [/呢個/g, "這個"], [/呢度/g, "這裡"], [/呢邊/g, "這邊"], [/呢啲/g, "這些"],
     [/呢樣/g, "這樣"], [/呢套/g, "這套"], [/呢張/g, "這張"], [/呢段/g, "這段"],
-    [/呢度/g, "這裡"], [/呢/g, "這"],
+    [/呢度/g, "這裡"],
     [/乜嘢|咩嘢|乜野|咩野|做乜/g, "什麼"], [/講句嘢/g, "說句話"], [/講嘢/g, "說話"],
     [/嘢/g, "東西"], [/點解/g, "為什麼"], [/點樣/g, "怎麼樣"], [/點算/g, "怎麼辦"],
     [/點呀/g, "怎麼樣呀"], [/咁樣/g, "這樣"], [/咁多/g, "這麼多"], [/咁少/g, "這麼少"],
@@ -411,7 +415,7 @@ async function api(path, options = {}) {
       signal: ctrl.signal });
     if (res.status === 401) { showLogin(); throw new Error("unauthorized"); }
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    if (!res.ok) { const e = new Error(data.error || `HTTP ${res.status}`); e.code = data.code; throw e; }
     return data;
   } finally { clearTimeout(timer); }
 }
@@ -1609,7 +1613,7 @@ function resolveSexMode(text,current){
   const F=(re)=>sexFeature(t,re);
   if(F(/唔好射住|唔好射|不要射|別射|忍住唔好射|忍住|等陣先射/)) return cur?{stay:true}:null;
   if(F(/停低|停止|唔好再做|不要再做|唔做啦|不做了|休息下|休息一下|攬住瞓|抱住睡|退出性愛|退出模式|結束啦|完咗啦|stop/)) return {stop:true};
-  const ejac=F(/射精|要射|射啦|射了|射出|射入|射喺|射在|射到|射滿|射满|噴出|噴射|內射|内射|中出|灌滿|灌满|cum|ejaculat/)||(!!cur&&F(/射/)&&!F(/射波|射門|射箭/));
+  const ejac=F(/射精|要射|射啦|射了|射出|射入|射喺|射在|射到|射滿|射满|噴出|噴射|內射|内射|中出|灌滿|灌满|cum(?=$|[^a-z]|inside|shot|ming)|ejaculat/)||(!!cur&&F(/射/)&&!F(/射波|射門|射箭/));
   const mouthTarget=F(/口爆|射.*(入口|口入面|嘴入面|嘴里|口里|入嘴|落口|嘴巴|口中)|喺.*(口|嘴).*射|在.*(口|嘴).*射|in.*mouth/);
   const faceTarget=F(/顏射|颜射|射.*(塊面|臉上|脸上|面上|落面|到面|臉|脸)|on.*face/);
   const insideTarget=F(/內射|内射|中出|射入面|射入去|射入身體|射在里面|射里面|灌滿|灌满|射滿入面|cuminside/);
@@ -1622,7 +1626,7 @@ function resolveSexMode(text,current){
   const faceSlap=F(/(雞巴|龜頭|撚|陽具).*(打|拍|撻|摑).*(臉|脸|面)|跪.*(打|拍|撻).*(臉|脸|面)|用.*打.*(臉|脸)/)||(!!cur&&F(/打臉|打脸|拍面|撻面|摑面|faceslap/));
   const deep=F(/深喉|喉嚨|喉咙|含到最深|含深啲|頂到喉|顶到喉|deepthroat/)||(cur==="blowjob"&&F(/深啲|深一点|再深/));
   const before=F(/未插入|未入去|未入|磨蹭|門口磨|门口磨|頂住門口|顶住门口|準備入|准备入|就快入|唔好入住|不要進去先|不要进去先|慢慢磨/);
-  const thrust=F(/抽插|插入.*(你|我|身體|身体|入面|里面)|插住|插你|插我|插進|插进|頂入|顶入|入去你|入你身體|做愛|做爱|性交|扑嘢|扑野|上床|幹你|干你|屌你|抽送|撞擊|撞你|郁腰|挺腰|fuck|thrust/)||(!!cur&&F(/插入|入嚟啦|進來啦|进来啦|入來啦|入来啦/));
+  const thrust=F(/抽插|插入.*(你|我|身體|身体|入面|里面)|插住|插你|插我|插進|插进|頂入|顶入|入去你|入你身體|做愛|做爱|性交|扑嘢|扑野|上床(?!(?:先|快啲)?(?:啦|喇|呀|啊|喎|囉|吧|了)?[，。！？\s]*(?:(?:我想|我要|我哋|我們|我们|咱們|咱们|大家|我|你|佢|他|她)?(?:去|嚟|來)?)?(?:先|快啲|快點|早啲|早點)?(?:瞓|睡|休息|躺|晚安))|(?:干|幹)你(?!事|屁事|什麼事|乜事|咩事|何事|鳥事|毛事|啥事|的事|嘅事|自己的事|自己嘅事|們(?:的|嘅|自己(?:的|嘅)?)?事|们(?:的|自己(?:的)?)?事|家(?:的|嘅)?(?:什麼|什么)?事|全家(?:的|嘅)?事|個屁事|什麼屁事|咩屁事|哋(?:嘅|自己嘅)?事|(?:家人|屋企人|父母|全家人)(?:嘅|的)?事|(?:乜嘢|咩嘢)事|哋(?:嘅|自己嘅)?事|(?:家人|屋企人|父母|全家人)(?:嘅|的)?事|(?:乜嘢|咩嘢)事|(?:的|嘅|自己的|自己嘅)?(?:屁事|鳥事|鸟事|毛事))|屌你|抽送|撞擊|撞你|郁腰|挺腰|fuck(?![-_/—–]?off(?:$|[^a-z]))|thrust/)||(!!cur&&F(/插入|入嚟啦|進來啦|进来啦|入來啦|入来啦/));
   const doggyTerm=F(/後入|后入|背後入|背后入|從後入|从后入|狗仔式|狗爬式|doggy/);
   const missionaryTerm=F(/傳教士|传教士|missionary/);
   const doggyLoose=F(/背後|背后|從後|从后|後面嚟|后面来|趴低|趴下|趴喺|趴在|翹臀|翘臀|翹起.*(屁股|臀)|背對我|背对我|轉身趴|转身趴|frombehind/);
@@ -1709,7 +1713,7 @@ async function sendMessage(text, clientId, continueMode = false) {
   } catch (e) {
     if (e.message !== "unauthorized") {
       lastFailed = { text, clientId, continueMode };
-      toast(/API key|成人模式額度|供應商/.test(e.message || "") ? e.message : "傳不出去，__COMPANION_NAME__那邊沒有反應……", true);
+      toast((e.code === "paid_cap" || e.code === "key_limit" || /API key|成人模式額度|供應商/.test(e.message || "")) ? e.message : "傳不出去，__COMPANION_NAME__那邊沒有反應……", true);
       sayLine("嗚……老公，人家那邊收不到，你再說一次嘛。");
     }
   } finally {
@@ -2295,13 +2299,13 @@ $("logout-btn").addEventListener("click", async () => {
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=117", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=118", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v117"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v118"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v117", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v118", "1"); } catch (e) {}
       location.reload();
     }
   });

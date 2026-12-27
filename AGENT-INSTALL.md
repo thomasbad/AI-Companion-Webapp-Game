@@ -1,22 +1,29 @@
 # AGENT-INSTALL — for the installing AI agent
 
 Install or upgrade a private AI-companion PWA on **your user's own**
-Cloudflare account, using a chat provider **they choose**. The character,
-PIN, data and assets are created for that user; never reuse the sharer's
-accounts, character, images, chat history or secrets.
+Cloudflare account, with a chat provider **they choose**. Never reuse the
+sharer's accounts, character, images, history or secrets.
 
 Manual installers use [MANUAL-INSTALL.md](MANUAL-INSTALL.md) (English,
 preferred) or [MANUAL-INSTALL.zh-TW.md](MANUAL-INSTALL.zh-TW.md). Keep all
 three guides consistent when changing any of them.
 
+**The difference to convey in 20 seconds:** this is not a rented chatbot
+or a static avatar. It is a living full-screen companion on the user's
+home screen — breathing, blinking, reacting, remembering the relationship,
+changing outfits, marking anniversaries and regional festivals, and
+continuing the conversation — running privately on the user's own
+Cloudflare free tier, in their language, under their boundaries.
+
 ## Choose the route first
 
-- **No working companion yet:** follow **Fresh install, Steps 0–8**.
-- **A working companion already exists:** follow **Upgrade** below. Never
-  reinstall over it or create a replacement database.
-- Explain each stage in plain language before doing it. Do everything you
-  can yourself; ask the user only for choices, account sign-up, secrets they
-  must type themselves, paid-generation approval, and phone verification.
+| Situation | Route |
+|---|---|
+| No working companion yet | **Fresh install, Steps 0–8** |
+| A working companion exists | **Upgrade** in place — never reinstall or replace its database |
+- Explain each stage plainly first. Do everything you can yourself; ask
+  only for choices, sign-up, secrets they must type, paid-generation
+  approval, and phone verification.
 
 ## Non-negotiable rules
 
@@ -69,16 +76,11 @@ In the user's language, explain:
   **US$0 at personal scale**; no payment method should be needed.
 - Chat provider is their choice (Step 2, question 12a):
   - **OpenRouter (default when the user does not know how to choose):**
-    daily Particle free -> Venice Uncensored free -> other free models ->
-    paid Venice; intimate Venice free -> Nemotron Ultra free -> paid
-    Venice -> Cydonia. Intimate affinity lasts 30 minutes unless the user
-    explicitly returns to daily chat. Each attempt gets about 12 seconds,
-    the whole reply about 35 seconds; HTTP 429 cools a model down for
-    10 minutes. Summaries are free-only and paid caps default to
-    10/day and 100/month. A one-time US$10 credit purchase permanently
-    raises the free-model limit to 1,000 requests/day. Offer it; never
-    require it. Configure free-first so the credit is preserved, and
-    suggest a low key limit such as US$1.
+    free models first, capped paid fallback only if they fail (exact
+    routing under “Behaviour already built in”). A one-time US$10 credit
+    purchase permanently raises the free limit to 1,000 requests/day;
+    offer it, never require it, and suggest a low key limit such as US$1
+    so the credit is preserved.
   - **Another OpenAI-compatible provider:** a paid primary model charges
     per reply, including summaries; caps bound only the fallback list.
     Secret Lover mode requires provider/model terms that allow explicit
@@ -130,7 +132,7 @@ confirmation; declining or a failed save restores the previous values.
    - **9a. Full expressions and poses?** Recommended. Yes means
      6 expressions (`happy/teasing/shy/pout/love/sleepy`) and 6 poses
      (`lean/hair/kneel/side/lie/stretch`), each with its own closed-eye
-     blink twin: **26 images per outfit** including main and main-closed.
+     blink twin: **26 images per outfit** including master and master-closed.
      No means only main + main-closed are distinct; variants fall back to
      the master image.
    - **9b. Extra outfits?** If yes, how many and which styles? Each outfit
@@ -233,7 +235,7 @@ Fill every field from the questionnaire. **No secrets in this file.**
   the dialogue language and in character.
 - `toy_actions` (adult only): keys `egg/wand/whip/mouth/finger`, each
   `{emotion, impulse, vibrate[], lines[3]}`.
-- `media_keywords`: words in the user's language meaning “send a selfie”
+- `media_keywords (exact phrases — include pronoun variants such as "send me a picture")`: words in the user's language meaning “send a selfie”
   and “send a video”.
 
 ### PIN page and UI language
@@ -257,23 +259,29 @@ Fill every field from the questionnaire. **No secrets in this file.**
   toy buttons off, hides the toy bar, sex overlay and recall gallery, sets
   `ADULT_MODE=false`, and writes `CONTENT_MODE = "sfw"` so the Worker never
   uses the explicit-content route. Match it with a wholesome/romantic
-  prompt.
+  prompt. In Secret Lover mode (with or without sex-mode videos), fill
+  `extra_nsfw_keywords` and `extra_refusal_phrases` so backend intent/
+  refusal routing works outside Cantonese/Mandarin/English (negation, daily-exit
+  and continuation, on-demand-media negation and refusal-guard phrases
+  themselves remain Cantonese/Mandarin/English only — tell the user that limit for other languages); refusal phrases must name the refused
+  object (e.g. the local equivalent of "explicit sexual content"), never
+  a bare "can't help", which would discard legitimate boundaries.
 - `sex_mode_enabled`: true only in Secret Lover mode, if the user chose it
   and you will generate the videos. Then:
   - translate all 22 `sex_labels` (`configure.py` enforces this);
   - localise `resolveSexMode()` / `sexFeature()` in `public/app.js` with
     the user's language for each act/position, specific before general,
     slugs unchanged;
-  - fill `extra_nsfw_keywords` and `extra_refusal_phrases` so backend
-    routing works outside Cantonese/English.
 - `bust_jiggle_enabled`: exactly as answered in 9c. `bust_centers` is `{}`
   when off; when on, complete Step 6 calibration before configure.
 - Provider fields from 12a. `primary_models`, `nsfw_models` and
-  `fallback_models` are comma-separated and tried in order. Legacy
+  `fallback_models` are comma-separated and tried in order, except daily
+  chat uses only the first fallback model; intimate chat tries
+  `nsfw_models` then all fallbacks (primary list not tried). Legacy
   `free_models`, `nsfw_free_models` and `fallback_model(_2)` are honoured
   only when the new fields are absent. Optional `chat_auth_header`,
   `chat_auth_prefix` and `chat_extra_headers` support non-Bearer auth.
-- Also set timezone, selfie time, video days and paid caps.
+- Also set timezone, selfie time, video days and paid caps, and `key_limit_error`/`paid_cap_error` and summary fields (`summary_prompt`, `memory_heading`, `summary_heading`, `old_summary_label`, `recent_label`, `user_label`) written in the dialogue language.
 
 **Do not run `configure.py` yet.** It refuses placeholder `database_id` /
 `system_prompt`, and bust calibration must be present first. Run it once on
@@ -409,9 +417,7 @@ poses and outfits move the bust:
 
 Defaults assume eyes near `(0.451, 0.167)`. If blinking shifts the face,
 measure each variant's eye centre and edit `BLINK_EYE_DATA` /
-`BLINK_CAL_DATA` in `public/app.js` after configure, then redeploy; or
-edit beforehand only with exactly one row per outfit, which configure
-preserves. Follow the format documented above those constants.
+`BLINK_CAL_DATA` in `public/app.js`. Calibration must be done after configure. Follow the format documented above those constants.
 
 Test display behaviour on the user's phone; sandbox checks do not prove
 phone behaviour. For risky display changes, use a test page first,
@@ -653,24 +659,28 @@ only tell the user it exists and how to use it.
 
 ## Chat routing
 
-- Default OpenRouter routing: daily Particle free -> Venice Uncensored
-  free -> other free models -> paid Venice. Intimate turns use Venice
-  free -> Nemotron Ultra free -> paid Venice -> Cydonia, with 30-minute
-  session affinity until an explicit return to daily chat or timeout.
-  Refusals, empty replies and severe quality/language/format failures move
-  to the next model. Each attempt gets about 12 seconds, the whole reply
-  about 35 seconds; HTTP 429 cools that model down for 10 minutes.
-  Summaries never spend paid credit. Paid caps default to 10/day and
-  100/month. Debug metrics record route/model/latency/length/outcome only,
-  never chat content.
+- Default OpenRouter routing (when the user cannot choose): daily
+  Particle free -> Venice Uncensored free -> other free -> paid Venice;
+  intimate Venice free -> Nemotron Ultra free -> paid Venice -> Cydonia,
+  with 30-minute affinity until an explicit return to daily chat.
+  Emotional Support mode filters uncensored models out entirely (so `sfw_paid_fallback` needs an SFW-safe paid model named in `fallback_models`; configure rejects it otherwise).
+  Attempts get ~12s, a chat reply ~35s total, summaries ~60s; HTTP 429
+  cools that model down for 10 minutes. Summaries are free-only and skip
+  chat style gates/rewrites. Paid caps default to 10/day and 100/month.
+  Metrics record route/model/latency/length/outcome only, never content.
 - Taiwan Traditional Chinese quality pipeline (default when
   `lang_tag` is zh-TW/zh-Hant-TW): configure.py inserts Taiwan style
   examples into the system prompt; Particle runs at temperature 0.6;
   a stricter gate flags Simplified/Cantonese drift, mainland terms,
   weird glyphs, repetition, abnormal punctuation, overlong sentences
-  and broken `*action*` marks. A flagged free reply is rewritten once
-  by Venice Uncensored free (temperature 0.45, meaning/actions/tags
-  preserved) before moving to the next model. Old assistant context,
+  and broken `*action*` marks. A style-flagged free chat reply (drift/mainland terms/weird
+glyphs/repetition/punctuation/overlong sentence/action format;
+empty/refusal/too-long drafts and summaries are never rewritten) is
+rewritten at
+  most once per reply by Venice Uncensored free (temperature 0.45,
+  meaning/actions/tags preserved; Secret Lover mode + OpenRouter only —
+  skipped in Emotional Support mode, other providers, or when the draft
+  already came from Venice free, or during Venice cooldown/deadline reserve) before moving to the next model. Old assistant context,
   facts and summaries are Taiwan-normalized before re-entering the
   prompt, and a Taiwan glossary maps mainland terms to Taiwan usage.
 - A US$0 per-key OpenRouter limit blocks paid models. Surface that error;
@@ -698,7 +708,7 @@ only tell the user it exists and how to use it.
   `clientId`/reply; an unsent draft is untouched.
 - Inner-voice/self-talk lines never replace the dialogue box within
   5 seconds after a chat reply, nor during sex mode.
-- API calls time out at 60 seconds; the retry button shows pressed and
+- API calls time out at 60 seconds by default (chat/import 240 seconds, export 120 seconds); the retry button shows pressed and
   spinner states.
 
 ## Security and data protection

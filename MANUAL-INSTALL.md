@@ -70,7 +70,7 @@ Fill it in with a text editor. Important fields:
 | `ui_translations` | UI text map (original → your language). The template UI is Taiwan Traditional Chinese; leave `{}` for Taiwan Traditional Chinese, otherwise search the visible text in `public/index.html` and `public/app.js` and translate each string |
 | `tap_lines` / `zone_lines` / `idle_lines` / `emotion_labels` | Tap, body-zone, idle self-talk and emotion-label lines; 4–8 of each is a good start |
 | `selfie_captions` / `video_captions` | Caption text sent with delivered selfies / videos |
-| `media_keywords` | Words in your language that mean "send a selfie / send a video" |
+| `media_keywords (exact phrases — include pronoun variants such as "send me a picture")` | Words in your language that mean "send a selfie / send a video" |
 | `outfits` | `["master"]` plus each extra outfit's slug (lowercase letters, digits, hyphens), e.g. `["master","outfit-01-maid"]`. **The first entry must be `master`** |
 | `asset_plan` | `{"expressions_and_poses": true/false, "extra_outfits": count}` |
 | `bust_jiggle_enabled` / `bust_centers` | Bust-jiggle switch and calibrated centers (section 6.5); use `false` and `{}` when off |
@@ -105,12 +105,19 @@ The program supports:
   -> Cydonia. Intimate affinity lasts 30 minutes unless you explicitly
   return to daily chat. Each attempt gets about 12 seconds, the whole
   reply about 35 seconds; HTTP 429 cools a model down for 10 minutes.
+  Emotional Support mode filters uncensored models out entirely (so `sfw_paid_fallback` needs an SFW-safe paid model named in `fallback_models`; configure rejects it otherwise).
   Summaries are free-only; paid caps default to 10/day and 100/month.
   Set a low OpenRouter key limit such as US$1 to preserve credit.
   For Taiwan Traditional Chinese (`zh-TW`/`zh-Hant-TW`), the default
   also adds Taiwan style examples to the prompt, runs Particle at
   temperature 0.6, quality-gates drift/repetition/punctuation, rewrites
-  flagged free replies once with Venice free, and Taiwan-normalizes old
+  a style-flagged free chat reply at most once per reply with Venice
+  free (empty/refusal/too-long drafts and summaries are never
+  rewritten; Secret
+  Lover mode + OpenRouter only; skipped in Emotional Support mode, other
+  providers, when the draft already came from Venice free, or during
+  Venice cooldown/deadline reserve), and
+  Taiwan-normalizes old
   assistant context and summaries with a mainland-to-Taiwan glossary.
 - **`openai-compatible`**: any provider exposing an OpenAI-compatible
   `POST {base_url}/chat/completions` endpoint.
@@ -123,7 +130,8 @@ Set these in `config.json`:
 | `chat_base_url` | Provider API base URL, **https**, without `/chat/completions` |
 | `primary_models` | Main model list, comma-separated, tried in order (refusal/error moves to the next) |
 | `nsfw_models` | Models tried first for explicit Secret Lover dialogue; may match the main list |
-| `fallback_models` | Fallback model list, protected by the `paid_daily_cap` / `paid_monthly_cap` call limits |
+| `fallback_models` | Fallback model list, protected by the `paid_daily_cap` / `paid_monthly_cap` call limits. Daily chat uses only the first fallback; intimate chat tries `nsfw_models` then all fallbacks (primary list not tried) |
+| `extra_nsfw_keywords` / `extra_refusal_phrases` | Secret Lover mode: dialogue-language explicit keywords and refusal phrases for backend routing. Refusal phrases must name the refused object (e.g. "explicit sexual content"), never a bare "can't help". Negation/daily-exit/continuation, on-demand-media negation and refusal-guard phrases themselves remain Cantonese/Mandarin/English only |
 | `paid_daily_cap` / `paid_monthly_cap` | Daily / monthly call limits for fallback models |
 | `chat_auth_header` / `chat_auth_prefix` | Default `authorization` + `Bearer `; change only if your provider needs another header (e.g. `api-key`, no prefix) |
 | `chat_extra_headers` | Optional non-secret extra headers object, e.g. a version header; never put keys here |

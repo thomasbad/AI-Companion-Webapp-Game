@@ -21,13 +21,12 @@
   "lang_tag": "en",
   "media_keywords": {
     "selfie": [
-      "selfie",
-      "photo",
-      "picture"
+      "send a picture",
+      "send me a picture"
     ],
     "video": [
-      "video",
-      "clip"
+      "send a clip",
+      "send me a clip"
     ]
   },
   "outfits": [
@@ -102,7 +101,7 @@
   ],
   "religious_holiday_mode": "respectful",
   "custom_holidays": [],
-  "personality": "Warm, clingy and teasing; gentle in daily chat, obedient and eager to please in intimate moments.",
+  "personality": "Warm, clingy and teasing; gentle and affectionate in daily chat.",
   "character_setting": "Adult companion and girlfriend; replace with the user's chosen identity, relationship, appearance, background and boundaries.",
   "self_names": [
     "I"
@@ -113,5 +112,13 @@
   "auto_anniversary_titles": {
     "first_install": "First installation anniversary",
     "first_sex": "First intimate anniversary"
-  }
+  },
+  "key_limit_error": "The paid fallback is blocked by a US$0 API key limit: raise the key limit (e.g. to US$1) in your provider settings.",
+  "paid_cap_error": "Today's paid fallback quota is used up; please try again tomorrow.",
+  "summary_prompt": "",
+  "memory_heading": "",
+  "summary_heading": "",
+  "old_summary_label": "",
+  "recent_label": "",
+  "user_label": ""
 }

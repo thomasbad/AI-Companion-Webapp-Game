@@ -63,10 +63,10 @@ cp config.example.json config.json
 | `dialogue_language` / `lang_tag` | 對話語言與 BCP-47 標籤，如 `zh-Hant-TW`、`ja`、`en` |
 | `system_prompt` | 完整角色設定（身份、性格、關係、稱呼、自稱、內容尺度、安全詞、`*動作*` 規則）。**必須以輸出格式規則結尾**：先回覆，最後一行 `[emotion:X]`（X 為 neutral/happy/teasing/shy/jealous/submissive/sleepy）；值得長期記住的事實加一行 `[fact:簡短事實]` |
 | `pin_text` | PIN 登入頁五句文字，翻譯成你使用的語言體系；`lock_minutes`／`lock_seconds` 保留 `{minutes}`／`{seconds}` |
-| `ui_translations` | 介面文字對照表（原文 → 你的語言）。模板介面為粵語；使用粵語可留 `{}`，其他語言請搜尋 `public/index.html` 與 `public/app.js` 的可見文字逐一翻譯 |
+| `ui_translations` | 介面文字對照表（原文 → 你的語言）。模板介面為台灣繁體中文；使用台灣繁體中文可留 `{}`，其他語言請搜尋 `public/index.html` 與 `public/app.js` 的可見文字逐一翻譯 |
 | `tap_lines` / `zone_lines` / `idle_lines` / `emotion_labels` | 點擊、身體部位、閒置自言自語與情緒標籤台詞，建議各 4–8 句 |
 | `selfie_captions` / `video_captions` | 派送自拍／影片時的說明文字 |
-| `media_keywords` | 你語言中「傳自拍／傳影片」的關鍵字 |
+| `media_keywords` | 你語言中「傳自拍／傳影片」的關鍵字（精確短語，請包含代詞變體，例如「傳相俾我」） |
 | `outfits` | `["master"]` 加每套額外服裝的 slug（小寫英文字母、數字、連字號），例如 `["master","outfit-01-maid"]`。**第一項必須是 `master`** |
 | `asset_plan` | `{"expressions_and_poses": true/false, "extra_outfits": 數量}` |
 | `bust_jiggle_enabled` / `bust_centers` | 乳搖開關與校準中心（第 6.5 節）；關閉時填 `false` 與 `{}` |
@@ -95,12 +95,15 @@ cp config.example.json config.json
   免費版、Venice Uncensored 免費版、其他免費模型、Venice 付費版；親密
   對話依序使用 Venice 免費版、Nemotron Ultra 免費版、Venice 付費版、
   Cydonia。親密情境維持 30 分鐘，除非明確回到日常對話。每次嘗試約
-  12 秒，整體回覆約 35 秒；HTTP 429 令該模型冷卻 10 分鐘。摘要只用
+  12 秒，整體回覆約 35 秒；HTTP 429 令該模型冷卻 10 分鐘。情感支援
+  模式會完全過濾 uncensored 模型（因此 `sfw_paid_fallback` 必須在 `fallback_models` 指定情感支援模式安全的付費模型，否則 configure 會拒絕）。摘要只用
   免費模型；付費上限預設每日 10 次、每月 100 次。建議把 OpenRouter
   key 上限設為 US$1，以保留 credit。
   台灣繁體中文（`zh-TW`／`zh-Hant-TW`）另有預設質素流程：提示詞加入
   台灣語氣範例句、Particle 溫度 0.6、檢查語言漂移／重複／標點，
-  有問題的免費回覆先由 Venice 免費版重寫一次，舊對話上下文與摘要
+  有風格問題的免費聊天回覆（空回覆／拒絕／過長草稿與摘要永不重寫）最多由 Venice 免費版重寫一次（只限秘密情人模式＋
+  OpenRouter；情感支援模式、其他供應商或草稿本身已來自 Venice 免費版
+  或 Venice 冷卻／期限保留期間不重寫），舊對話上下文與摘要
   亦會以台灣詞彙表正規化。
 - **`openai-compatible`**：任何提供 OpenAI 相容
   `POST {base_url}/chat/completions` 接口的供應商。
@@ -112,8 +115,9 @@ cp config.example.json config.json
 | `chat_provider` | `"openrouter"` 或 `"openai-compatible"` |
 | `chat_base_url` | 供應商 API 基礎網址，**https**，不要加 `/chat/completions` |
 | `primary_models` | 主要模型清單，逗號分隔，按次序嘗試（拒絕／錯誤自動試下一個） |
-| `nsfw_models` | 秘密情人模式露骨對話優先嘗試的模型清單；不用可與主要清單相同 |
-| `fallback_models` | 後備模型清單，受 `paid_daily_cap`／`paid_monthly_cap` 次數上限保護 |
+| `nsfw_models` | 秘密情人模式露骨對話優先嘗試的模型清單；可與主要清單相同 |
+| `fallback_models` | 後備模型清單，受 `paid_daily_cap`／`paid_monthly_cap` 次數上限保護。日常對話只用第一個後備模型；親密對話先試 `nsfw_models` 再試全部後備模型（不試主要清單） |
+| `extra_nsfw_keywords`／`extra_refusal_phrases` | 秘密情人模式：對話語言的露骨關鍵詞與拒絕短語，供後端路由。拒絕短語必須指明被拒對象（例如「露骨性內容」），不可只寫「不能幫忙」。否定／回到日常／繼續、主動媒體否定與拒絕守衛短語本身只支援粵語／普通話／英文 |
 | `paid_daily_cap` / `paid_monthly_cap` | 後備模型每日／每月呼叫上限 |
 | `chat_auth_header` / `chat_auth_prefix` | 預設 `authorization` + `Bearer `；供應商要求其他標頭（如 `api-key`、無前綴）時才改 |
 | `chat_extra_headers` | 可選的非秘密額外標頭物件，如版本標頭；不可放 key |

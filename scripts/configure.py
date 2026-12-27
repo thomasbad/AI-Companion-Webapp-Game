@@ -32,6 +32,10 @@ if mode == "sfw":
     cfg["toy_buttons_enabled"] = False
     cfg["toy_actions"] = None
     cfg["sex_labels"] = None
+    if isinstance(cfg.get("personality"), str):
+        cfg["personality"] = cfg["personality"].replace(
+            "obedient and eager to please in intimate moments",
+            "gentle and affectionate in daily chat")
 # ---- chat provider: OpenRouter (default) or any OpenAI-compatible API
 chat_provider = str(cfg.get("chat_provider", "openrouter")).lower()
 assert chat_provider in ("openrouter", "openai-compatible"), \
@@ -56,6 +60,11 @@ assert _parsed_base.hostname and not _parsed_base.username and not _parsed_base.
     and not _parsed_base.hostname.endswith((".", "-")) \
     and (_base_port is None or 1 <= _base_port <= 65535), \
     "chat_base_url must be https://host[:port][/path] without credentials, query, fragment, whitespace or illegal characters (keys go in secrets, never in config)"
+for _k, _repl in (("primary_models", None), ("nsfw_models", None),
+                  ("free_models", "primary_models"), ("nsfw_free_models", "nsfw_models")):
+    if _k in cfg and (_repl is None or _repl not in cfg):
+        assert isinstance(cfg[_k], str) and cfg[_k].strip(), \
+            f"{_k} must list at least one model (empty string does not resurrect defaults)"
 _primary_cfg = cfg.get("primary_models") or cfg.get("free_models")
 if chat_provider == "openai-compatible":
     assert _primary_cfg and str(_primary_cfg).strip(), \
@@ -64,10 +73,16 @@ primary_models = _primary_cfg or \
     "particle-ai/particle-1:free,venice/uncensored:free,google/gemma-4-26b-a4b-it:free,z-ai/glm-5.3:free,nvidia/nemotron-3.5-lightning:free"
 nsfw_models = cfg.get("nsfw_models") or cfg.get("nsfw_free_models") or (
     "venice/uncensored:free,nvidia/nemotron-3-ultra-550b-a55b:free" if chat_provider == "openrouter" else primary_models)
-if cfg.get("fallback_models") is not None:
+if "fallback_models" not in cfg:
+    for _k in ("fallback_model", "fallback_model_2"):
+        if _k in cfg:
+            assert isinstance(cfg[_k], str), f"{_k} must be a model id string (\"\" disables it)"
+if "fallback_models" in cfg:
     assert isinstance(cfg["fallback_models"], str), \
         "fallback_models must be a comma-separated string (\"\" = no paid fallback), not a list"
     fallback_models = cfg["fallback_models"]
+    assert not fallback_models.strip() or any(m.strip() for m in fallback_models.split(",")), \
+        "fallback_models must name at least one model or be \"\" (no paid fallback)"
 elif chat_provider == "openai-compatible":
     fallback_models = ",".join(filter(None, [cfg.get("fallback_model"), cfg.get("fallback_model_2")]))
 else:
@@ -81,6 +96,17 @@ assert isinstance(primary_models, str) and any(m.strip() for m in primary_models
 assert isinstance(nsfw_models, str) and any(m.strip() for m in nsfw_models.split(",")), \
     "nsfw_models must list at least one model"
 assert isinstance(fallback_models, str), "fallback_models must be a comma-separated string"
+if mode == "sfw":
+    _sfw_ok = lambda ms: [m.strip() for m in str(ms).split(",")
+                          if m.strip() and not re.search(r"uncensored|cydonia", m, re.I)]
+    assert _sfw_ok(primary_models), \
+        "Emotional Support mode needs at least one SFW-usable primary model (uncensored/Cydonia are filtered out)"
+    if cfg.get("sfw_paid_fallback"):
+        assert _sfw_ok(fallback_models), \
+            "sfw_paid_fallback needs an SFW-safe paid fallback model named in fallback_models (uncensored/Cydonia are filtered out)"
+        assert all(isinstance(cfg.get(_c, 10), int) and not isinstance(cfg.get(_c), bool)
+                   and cfg.get(_c, 10) > 0 for _c in ("paid_daily_cap", "paid_monthly_cap")), \
+            "sfw_paid_fallback needs paid_daily_cap and paid_monthly_cap above zero"
 if chat_provider == "openai-compatible":
     _or_defaults = ("venice/uncensored", "thedrummer/cydonia-24b-v4.1")
     for _label, _models in (("primary_models", primary_models), ("nsfw_models", nsfw_models),
@@ -129,6 +155,23 @@ for _k in ("app_name", "dialogue_language", "summary_prompt", "memory_heading",
            "summary_heading", "old_summary_label", "recent_label", "user_label",
            "key_limit_error", "paid_cap_error"):
     assert cfg.get(_k) is None or isinstance(cfg[_k], str), f"{_k} must be a string"
+    if isinstance(cfg.get(_k), str) and not cfg[_k].strip():
+        cfg.pop(_k, None)
+for _k in ("selfie_captions","video_captions","tap_lines","idle_lines"):
+    _v = cfg.get(_k)
+    assert _v is None or (isinstance(_v, list) and all(isinstance(x, str) and x.strip() for x in _v)), f"blank string in {_k}"
+_zl = cfg.get("zone_lines")
+assert _zl is None or (isinstance(_zl, dict) and all(isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v) for v in _zl.values())), "zone_lines values must be lists of non-blank strings"
+for _k in ("emotion_labels","sex_labels","ui_translations"):
+    _v = cfg.get(_k)
+    assert _v is None or (isinstance(_v, dict) and all(isinstance(x, str) and x.strip() for x in _v.values())), f"blank string in {_k}"
+_ap = cfg.get("asset_plan")
+assert _ap is None or isinstance(_ap, dict), "asset_plan must be an object"
+if isinstance(_ap, dict):
+    for _k in ("expressions_and_poses","full_expressions_poses"):
+        assert _k not in _ap or isinstance(_ap[_k], bool), f"asset_plan.{_k} must be a boolean"
+    assert set(_ap) <= {"expressions_and_poses","full_expressions_poses","extra_outfits"}, "unknown asset_plan key"
+    assert _ap.get("expressions_and_poses", _ap.get("full_expressions_poses", True)) == _ap.get("full_expressions_poses", _ap.get("expressions_and_poses", True)), "contradictory asset_plan aliases"
 name = cfg["companion_name"]
 app_name = cfg.get("app_name") or name
 outfits = cfg.get("outfits") or ["master"]
@@ -154,7 +197,7 @@ assert len(set(outfits)) == len(outfits), "outfits must not contain duplicates"
 _plan0 = cfg.get("asset_plan") if isinstance(cfg.get("asset_plan"), dict) else {}
 _full_variants = not (_plan0.get("full_expressions_poses") is False
                       or _plan0.get("expressions_and_poses") is False)
-_per_outfit = 26 if _full_variants else 2
+_per_outfit = 26
 _reserved_assets = 4 + (22 if (mode == "nsfw" and cfg.get("sex_mode_enabled")) else 0) + 1
 _max_outfits = (1500 - _reserved_assets) // _per_outfit
 assert len(outfits) <= _max_outfits, (
@@ -203,6 +246,8 @@ assert isinstance(cfg["zone_lines"], dict) and all(
     isinstance(cfg["zone_lines"].get(k), list) and cfg["zone_lines"][k]
     and all(isinstance(x, str) for x in cfg["zone_lines"][k])
     for k in ("face", "body", "wings")), "zone_lines needs non-empty face/body/wings string lists"
+_zl = cfg.get("zone_lines")
+assert _zl is None or (isinstance(_zl, dict) and all(isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v) for v in _zl.values())), "zone_lines values must be lists of non-blank strings"
 for _k in ("emotion_labels", "ui_translations", "sex_labels"):
     if cfg.get(_k) is not None:
         assert isinstance(cfg[_k], dict) and all(isinstance(k, str) and isinstance(v, str)
@@ -225,7 +270,7 @@ if mode == "nsfw" and cfg.get("toy_buttons_enabled") is True:  # opt-in only; om
         "toy_buttons_enabled requires toy_actions for all five buttons in the dialogue language"
     for _k, _v in _ta.items():
         assert isinstance(_v, dict) and isinstance(_v.get("lines"), list) and _v["lines"] \
-            and all(isinstance(x, str) and x for x in _v["lines"]), f"toy_actions.{_k}.lines must be non-empty strings"
+            and all(isinstance(x, str) and x.strip() for x in _v["lines"]), f"toy_actions.{_k}.lines must be non-empty strings"
         assert _v.get("emotion", "teasing") in ("neutral","happy","teasing","shy","jealous","submissive","sleepy"), \
             f"toy_actions.{_k}.emotion is not a known emotion"
         assert isinstance(_v.get("impulse", 1), (int, float)) and not isinstance(_v.get("impulse"), bool), \
@@ -237,13 +282,21 @@ if mode == "nsfw" and cfg.get("toy_buttons_enabled") is True:  # opt-in only; om
         _v.setdefault("impulse", 1); _v.setdefault("vibrate", [30])
 for _k in ("extra_nsfw_keywords", "extra_refusal_phrases"):
     assert cfg.get(_k) is None or (isinstance(cfg[_k], list)
-           and all(isinstance(x, str) and x for x in cfg[_k])), f"{_k} must be a list of strings"
+           and all(isinstance(x, str) and x.strip() for x in cfg[_k])), f"{_k} must be a list of strings"
+    if cfg.get(_k):
+        _seen = {}
+        for x in cfg[_k]:
+            _v = " ".join(x.strip().replace("’", "'").rstrip(".。！？!?").split())
+            assert _v, f"{_k} entry {x!r} is empty after normalization"
+            _seen.setdefault(_v.casefold(), _v)
+        cfg[_k] = list(_seen.values())
 assert isinstance(cfg.get("media_keywords", {}), dict), "media_keywords must be an object"
 for _k, _v in (cfg.get("media_keywords") or {}).items():
     assert _k in ("selfie", "video") and isinstance(_v, list) and len(_v) <= 20 and all(
-        isinstance(x, str) and x.strip() and len(x) <= 40
-        and not any(ord(c) < 32 or ord(c) == 127 for c in x) for x in _v), \
+        isinstance(x, str) and x.strip().strip() and len(x) <= 40
+        and not any(ord(c) < 32 or ord(c) == 127 or ord(c) in (0x2028, 0x2029) for c in x) for x in _v), \
         f"bad media_keywords.{_k}: words must be <=40 chars without newlines/control characters (they are embedded in a JS regex)"
+    cfg["media_keywords"][_k] = list(dict.fromkeys(x.strip() for x in _v))
 # ---- region holidays: install MUST ask country/region + observances.
 # Never infer religion from region/language/name/timezone.
 _region = str(cfg.get("region_country", "")).strip().upper()
@@ -255,7 +308,7 @@ _profiles = cfg.get("holiday_profiles")
 assert isinstance(_profiles, list) and _profiles, \
     "holiday_profiles required: ask the user's region and which cultural/religious observances to include, then list packs (international, hk, tw, cn, sg, my, id, jp, kr, us, gb, ca, au, nz, in, islamic, christian)"
 _known_profiles = {"international","hk","tw","cn","sg","my","id","jp","kr","us","gb","ca","au","nz","in","islamic","christian"}
-assert all(isinstance(x, str) and x.lower() in _known_profiles for x in _profiles), \
+assert all(isinstance(x, str) and x.strip().lower() in _known_profiles for x in _profiles), \
     f"holiday_profiles contains an unknown pack; known: {sorted(_known_profiles)} (use custom_holidays for unsupported places)"
 _profiles = [x.lower() for x in _profiles]
 _religious_mode = str(cfg.get("religious_holiday_mode", "respectful")).lower()
@@ -283,7 +336,7 @@ for _k, _max in (("personality", 2000), ("character_setting", 4000)):
 for _k in ("self_names", "address_names"):
     _v = cfg.get(_k)
     assert _v is None or (isinstance(_v, list) and 1 <= len(_v) <= 8
-        and all(isinstance(x, str) and x.strip() and len(x.strip()) <= 40 for x in _v)), \
+        and all(isinstance(x, str) and x.strip().strip() and len(x.strip()) <= 40 for x in _v)), \
         f"{_k} must be a list of 1-8 names (multiple names are chosen contextually at random)"
 _auto_titles = cfg.get("auto_anniversary_titles") or {}
 assert isinstance(_auto_titles, dict), "auto_anniversary_titles must be an object"
@@ -350,13 +403,14 @@ if cfg.get("pin_text") is not None:
     assert set(cfg["pin_text"]) >= set(PIN_DEFAULTS), \
         "pin_text must translate ALL five strings (partial translation leaves the Taiwan Traditional default on the PIN page)"
 pin_text = {**PIN_DEFAULTS, **(cfg.get("pin_text") or {})}
-assert all(isinstance(pin_text[k], str) and pin_text[k] for k in PIN_DEFAULTS), \
+assert all(isinstance(pin_text[k], str) and pin_text[k].strip() and pin_text[k].replace("{minutes}","").replace("{seconds}","").strip() for k in PIN_DEFAULTS), \
     "pin_text needs non-empty prompt/button/wrong/lock_minutes/lock_seconds strings"
 assert "{minutes}" in pin_text["lock_minutes"] and "{seconds}" in pin_text["lock_seconds"], \
     "pin_text lock_minutes/lock_seconds must keep {minutes}/{seconds}"
 _lang = str(cfg.get("dialogue_language", "")).lower()
-_is_taiwan_traditional = any(k in _lang for k in ("taiwan", "台灣", "臺灣", "zh-tw", "zh-hant-tw")) or _lang in ("繁體中文", "繁体中文", "traditional chinese")
 _lang_tag = str(cfg.get("lang_tag", "en")).lower()
+_is_taiwan_traditional = any(k in _lang for k in ("taiwan", "台灣", "臺灣", "zh-tw", "zh-hant-tw")) \
+    or _lang_tag in ("zh-tw", "zh-hant-tw")
 if _is_taiwan_traditional and _lang_tag not in ("zh-tw", "zh-hant-tw"):
     raise SystemExit("dialogue_language is Taiwan Traditional Chinese but lang_tag is not zh-TW/zh-Hant-TW: fix lang_tag so the PIN/UI language guard cannot be bypassed")
 
@@ -395,7 +449,7 @@ if not _is_taiwan_traditional:
     if not cfg.get("pin_text"):
         raise SystemExit("pin_text missing: translate the PIN page into the user's language system first (AGENT-INSTALL.md Step 3)")
     # Copying the example/defaults is not a translation.
-    for _k in ("prompt", "button", "wrong"):
+    for _k in tuple(PIN_DEFAULTS):
         if pin_text[_k] == PIN_DEFAULTS[_k]:
             raise SystemExit(f"pin_text.{_k} is still the Taiwan Traditional default: translate the PIN page first")
     # UI completeness: every Taiwan Traditional string in index.html plus the
@@ -512,12 +566,18 @@ def fix_index(t):
     t = t.replace('"用戶"', js(cfg.get("user_label", "User")))
     # on-demand media keywords: keep English + add user's words from config
     extra = cfg.get("media_keywords", {})
+    _trad = str.maketrans({"没":"沒","说":"說","话":"話","这":"這","类":"類","种":"種","适":"適","参":"參","讨":"討","论":"論","转":"轉","换":"換","亲":"親","结":"結","爱":"愛","阴":"陰","茎":"莖","湿":"濕","过":"過","发":"發","别":"別","对":"對","内":"內","办":"辦","与":"與","帮":"幫","进":"進","讲":"講","让":"讓","们":"們","传":"傳","儿":"兒","学":"學","给":"給","续":"續","绝":"絕","来":"來","个":"個","为":"為","时":"時","脸":"臉","头":"頭","体":"體","么":"麼","觉":"覺","错":"錯","远":"遠","开":"開","关":"關","闭":"閉","听":"聽","语":"語","还":"還","运":"運","达":"達","选":"選","边":"邊","谢":"謝","乐":"樂","买":"買","车":"車","国":"國","书":"書","长":"長","门":"門","问":"問","钱":"錢","马":"馬","龙":"龍","风":"風","电":"電","认":"認","识":"識","谁":"誰","谈":"談","请":"請","读":"讀","课":"課","应":"應","该":"該","愿":"願","饭":"飯","脑":"腦","烦":"煩","恼":"惱","见":"見","欢":"歡","现":"現","后":"後","宫":"宮","妈":"媽","鸡":"雞","龟":"龜","颜":"顏","飞":"飛","机":"機","箫":"簫","撸":"擼","夹":"夾","无":"無"})
     def kw(words):
-        return "|".join(re.escape(w).replace("/", "\\/") for w in words)
+        parts = []
+        for w in words:
+            w = w.translate(_trad)
+            e = re.escape(w).replace("/", "\\/")
+            parts.append(r"\b" + e + r"\b" if re.fullmatch(r"[A-Za-z0-9 ]+", w) else e)
+        return "|".join(parts)
     if extra.get("video"):
-        t = t.replace("/(自拍片|傳片|拍片|video)/i", "/(" + kw(extra["video"] + ["video"]) + ")/i")
+        t = t.replace(r"/(自拍片|傳片|拍片|\bvideos?\b)/i", "/(" + kw(list(dict.fromkeys(extra["video"] + ["自拍片", "傳片", "拍片", "video"]))) + ")/i")
     if extra.get("selfie"):
-        t = t.replace("/(自拍|傳相|影相|selfie|photo)/i", "/(" + kw(extra["selfie"] + ["selfie", "photo"]) + ")/i")
+        t = t.replace(r"/(自拍|傳相|影相|\bselfies?\b|\bphotos?\b)/i", "/(" + kw(list(dict.fromkeys(extra["selfie"] + ["自拍", "傳相", "影相", "selfie", "photo"]))) + ")/i")
     if cfg.get("extra_nsfw_keywords"):
         t = t.replace("const EXTRA_NSFW_KEYWORDS = [];",
                       f"const EXTRA_NSFW_KEYWORDS = {js(cfg['extra_nsfw_keywords'])};")
@@ -525,9 +585,9 @@ def fix_index(t):
         t = t.replace("const EXTRA_REFUSAL_PHRASES = [];",
                       f"const EXTRA_REFUSAL_PHRASES = {js(cfg['extra_refusal_phrases'])};")
     t = t.replace("成人模式後備俾供應商 API key 上限（US$0）擋住：去供應商 Keys 設定將上限改做 US$1 就得，唔會用晒啲 credit。",
-                  js_inner(cfg.get("key_limit_error", "The paid fallback is blocked by a US$0 API key limit: raise the key limit (e.g. to US$1) in your provider settings.")))
+                  js_inner(cfg.get("key_limit_error") or "The paid fallback is blocked by a US$0 API key limit: raise the key limit (e.g. to US$1) in your provider settings."))
     t = t.replace("今日成人模式額度用完，聽日再傾啦。",
-                  js_inner(cfg.get("paid_cap_error", "Today's paid fallback quota is used up; please try again tomorrow.")))
+                  js_inner(cfg.get("paid_cap_error") or "Today's paid fallback quota is used up; please try again tomorrow."))
     t = t.replace("__HOLIDAY_REGION__", js_inner(_region))
     t = t.replace("__HOLIDAY_PROFILES__", js_inner(",".join(_profiles)))
     t = t.replace("__RELIGIOUS_HOLIDAY_MODE__", js_inner(_religious_mode))

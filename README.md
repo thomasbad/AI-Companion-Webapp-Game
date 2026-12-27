@@ -16,6 +16,14 @@ No generic chat window. No rented character. Your companion breathes,
 blinks, reacts, remembers, changes outfits, celebrates your days and
 keeps the conversation going.
 
+| Ordinary AI chatbot | This companion |
+|---|---|
+| Text in a rented app | A living character on your home screen |
+| Forgets or rents you memory | Memory, mood and anniversaries in your own database |
+| Same avatar every day | Expressions, poses, outfits, selfies and videos |
+| Their language, their rules | Your language, region, festivals and boundaries |
+| Subscription or nothing | Your Cloudflare free tier; free models first |
+
 <p align="center">
   <img src="sample/sample-korean.svg" alt="Korean interface — handsome Korean-style companion" width="32%">
   <img src="sample/sample-english.svg" alt="English interface — fluffy alpaca companion" width="32%">
@@ -31,23 +39,18 @@ keeps the conversation going.
 
 ### Why this one is different
 
-- **Alive on screen, not a static avatar.** Full-screen character with
-  breathing, natural blinking, expressions and poses that react to the
-  conversation, tap/hug interactions and idle self-talk. Optional bust
-  physics uses a WebGL weight-mask warp: no ghosting, arms and background
-  stay still, and the jiggle position is calibrated to your character.
-- **A relationship, not just a chat log.** Long-term memory, rolling
-  summaries, mood / intimacy / energy / clinginess that drift gently with
-  conversation and time, and anniversaries remembered automatically from
+- **Alive on screen.** Breathing, blinking, expressions and poses react
+  to the conversation; tap, hug and idle self-talk included. Optional
+  calibrated WebGL bust physics: no ghosting, arms/background stay still.
+- **A relationship, not a chat log.** Long-term memory, mood / intimacy /
+  energy / clinginess, and anniversaries remembered automatically from
   dialogue — first install, first intimate moment, dates you ask to keep.
-- **Your region, your festivals.** Installation asks where you live and
-  which cultural or religious observances to include or avoid — never
-  inferred. Islamic holidays, including Ramadan, are handled respectfully;
-  the region table can be changed any time in Settings.
-- **Daily life built in.** A new outfit every day, optional daily selfies
-  and twice-weekly videos from a media pool, `*action*` descriptions, and
-  a magic-wand button: tap instead of typing and your companion continues
-  from context, saying and doing more.
+- **Your region, your festivals.** Asked, never inferred — including
+  respectful handling of Islamic holidays and Ramadan. Changeable in
+  Settings at any time.
+- **Daily life built in.** Daily outfits, optional selfies/videos,
+  `*action*` descriptions, and a magic wand: tap instead of typing and
+  your companion continues from context.
 - **Two modes, chosen by you.** **Emotional Support mode** for a warm,
   non-explicit companion. **Secret Lover mode** (adults only) adds
   explicit chat with free-model-first routing, toy interaction buttons and
@@ -55,12 +58,10 @@ keeps the conversation going.
   mode cannot work with the available models or tools, your agent explains
   why and recommends Emotional Support mode instead of shipping a broken
   install.
-- **Private and yours.** Runs on your own Cloudflare Workers + D1 free
-  tier (US$0 hosting at personal scale) with PIN login, JSON export/import
-  that merges without duplicates, and a bounded debug log that never
-  records chat text or secrets. Chat uses OpenRouter free models first
-  with optional capped paid fallback — or any OpenAI-compatible provider
-  you prefer.
+- **Private and yours.** Your Cloudflare free tier (US$0 hosting at
+  personal scale), PIN login, merge-safe JSON export/import, and a debug
+  log that never records chat or secrets. Free models first, capped paid
+  fallback optional — or your own OpenAI-compatible provider.
 
 ### Install in one message
 
@@ -89,29 +90,31 @@ Prefer no agent? Follow the
 這不是另一個聊天視窗，也不是租用別人的角色。你的伴侶會呼吸、眨眼、
 作出反應、記住你們的關係、每日換裝、陪你過節，並主動延續對話。
 
+| 普通 AI 聊天機械人 | 這個伴侶 |
+|---|---|
+| 在別人的應用程式中打字 | 住在你的手機主畫面，角色會動 |
+| 記憶受制於平台或訂閱 | 記憶、心情與紀念日在你自己的資料庫 |
+| 每日同一張頭像 | 表情、姿勢、服裝、自拍與影片 |
+| 用平台的語言與規則 | 用你的語言、地區、節日與界線 |
+| 不訂閱便不能用 | 你的 Cloudflare 免費層，免費模型優先 |
+
 ### 與眾不同之處
 
-- **在畫面中活著，而非靜態頭像。** 全屏角色具備呼吸、自然眨眼，表情與
-  姿勢會隨對話反應，另有點擊／擁抱互動與自言自語。可選乳搖採用 WebGL
-  權重遮罩變形：無殘影、手臂與背景保持靜止，位置會按你的角色校準。
-- **記住的是一段關係，不只是聊天紀錄。** 長期記憶與滾動摘要之外，心情、
-  親密度、精力與撒嬌值會隨對話和時間溫和變化；紀念日會由對話自動記住，
-  包括首次安裝、首次親密，以及你明說要保留的日子。
-- **你的地區，你的節日。** 安裝時詢問所在地區，以及希望記住或避免的文化
-  與宗教節日，絕不推測宗教。伊斯蘭節日（包括齋戒月）以尊重方式處理；
-  地區節日表可隨時在設定中更改。
-- **日常生活感。** 每日隨機換裝，可選每日自拍與每週兩段影片，支援
-  `*動作*` 描寫；傳送按鈕旁的魔法棒一按，伴侶便會按上文下理自行延續
-  對話並作出更多後續動作，無須打字。
+- **在畫面中活著。** 呼吸、眨眼、表情與姿勢隨對話反應，另有點擊／
+  擁抱互動與自言自語；可選校準式 WebGL 乳搖，無殘影，手臂與背景靜止。
+- **記住的是一段關係，不只是聊天紀錄。** 長期記憶、心情／親密度／精力／
+  撒嬌值，以及由對話自動記住的紀念日：首次安裝、首次親密與重要日子。
+- **你的地區，你的節日。** 安裝時詢問、絕不推測；伊斯蘭節日與齋戒月
+  以尊重方式處理，地區表可隨時在設定更改。
+- **日常生活感。** 每日換裝、可選自拍與影片、`*動作*` 描寫；魔法棒
+  一按，伴侶便按上文下理自行延續對話，無須打字。
 - **兩種模式，由你選擇。** **情感支援模式**提供溫暖而非露骨的陪伴；
   **秘密情人模式**（只限成人）加入免費模型優先的露骨對話、動作按鈕，
   以及由對話觸發的 POV 影片與回想畫廊。若現有模型或工具無法實現秘密
   情人模式，Agent 會解釋原因並建議改用情感支援模式，不會交付損壞的安裝。
-- **私人，而且屬於你。** 在你自己的 Cloudflare Workers 與 D1 免費層運行
-  （個人用量主機成本 US$0），具備 PIN 登入、可合併去重的 JSON
-  匯出／匯入，以及永不記錄聊天內容或密鑰的有限大小除錯記錄。對話預設
-  以 OpenRouter 免費模型優先、可選設有上限的付費後備，亦可改連任何
-  OpenAI 相容供應商。
+- **私人，而且屬於你。** 你的 Cloudflare 免費層（個人用量主機成本
+  US$0）、PIN 登入、可合併去重的 JSON 匯出／匯入、永不記錄聊天或密鑰
+  的除錯記錄；免費模型優先，亦可改連自己的 OpenAI 相容供應商。
 
 ### 一句話開始安裝
 
