@@ -688,6 +688,13 @@ assert ("const OUTFIT_ROTATION_ENABLED = false;" in _app) == (cfg.get("outfit_ro
 _wrangler=(ROOT/"wrangler.toml").read_text()
 assert f'DAILY_SELFIE_ENABLED = "{"0" if cfg.get("daily_selfie_enabled") is False else "1"}"' in _wrangler, "daily selfie mapping failed"
 assert f'WEEKLY_VIDEO_ENABLED = "{"0" if cfg.get("weekly_video_enabled") is False else "1"}"' in _wrangler, "weekly video mapping failed"
+_sw=(ROOT/"public/sw.js").read_text()
+_worker=(ROOT/"src/index.js").read_text()
+_versions={_v for _v in [re.search(r'APP_VERSION = "v(\d+)"',_app),re.search(r'WORKER_VERSION = "v(\d+)"',_worker),re.search(r'shell-v(\d+)',_sw)] if _v}
+_version_nums={_m.group(1) for _m in _versions}
+assert len(_version_nums)==1, f"app/worker/service-worker version mismatch: {_version_nums}"
+_version=_version_nums.pop()
+assert f'/app.js?v={_version}' in _sw and f'/styles.css?v={_version}' in _sw, "service worker pre-cache shell version mismatch"
 _html_out=(ROOT/"public/index.html").read_text()
 assert ('id="toy-bar" style="display:none"' in _html_out) == (cfg.get("toy_buttons_enabled") is not True), "toy bar mapping failed"
 print(f"Configured '{name}' ({app_name}), mode={mode}, outfits={outfits}, "
