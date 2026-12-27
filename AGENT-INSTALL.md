@@ -156,7 +156,10 @@ Batch D — features & schedule:
     fasting user with food, drink, alcohol, pork or sex during Ramadan
     daytime, never claims religious authority, and notes dates may
     differ by a day with local moon sighting. The same respectful rule
-    applies to every religious observance.
+    applies to every religious observance. After install, the user can
+    change the region holiday table themselves in Settings (region
+    presets plus optional international/Islamic/Christian packs and the
+    religious-holiday mode); the saved choice overrides install defaults.
 10a. Daily selfie delivery? Time (default 22:00). Weekly videos?
     Which days (default Wed/Sat).
 11. Toy interaction buttons (adult only)? Sex mode POV videos (adult only,

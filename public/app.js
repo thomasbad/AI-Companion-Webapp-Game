@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v111";
+const APP_VERSION = "v112";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -1762,6 +1762,19 @@ function renderRelationship(state){
   if(state.streak>1){const s=document.createElement("div");s.className="muted";
     s.textContent=`連續聊天 ${state.streak} 天`;box.appendChild(s);}
 }
+const HOLIDAY_REGION_PROFILES={HK_TW:["hk","tw"],HK:["hk"],TW:["tw"],CN:["cn"],SG:["sg"],MY:["my"],ID:["id"],JP:["jp"],KR:["kr"],US:["us"],GB:["gb"],CA:["ca"],AU:["au"],NZ:["nz"],IN:["in"],INTL:[],OTHER:[]};
+function renderHolidaySettings(settings){
+  if(!settings||!$("holiday-region")) return;
+  const profiles=settings.profiles||[];
+  const base=profiles.filter(p=>!["international","islamic","christian"].includes(p));
+  $("holiday-region").value=(base.includes("hk")&&base.includes("tw"))?"HK_TW"
+    :base.length===1?base[0].toUpperCase()
+    :(settings.region&&HOLIDAY_REGION_PROFILES[settings.region]?settings.region:"INTL");
+  $("holiday-international").checked=profiles.includes("international")||!base.length;
+  $("holiday-islamic").checked=profiles.includes("islamic");
+  $("holiday-christian").checked=profiles.includes("christian");
+  $("holiday-religious-mode").value=settings.religiousMode||"respectful";
+}
 function renderCalendar(data){
   const box=$("calendar-box"); if(!box||!data?.calendar) return; box.classList.remove("muted"); box.innerHTML="";
   const lines=[];
@@ -1770,6 +1783,9 @@ function renderCalendar(data){
   for(const e of (data.calendar.upcoming||[]).slice(0,5)) lines.push(`${e.daysUntil} 天後（${e.date}）：${e.title}`);
   if(lines.length<=(data.calendar.holidayRegion?1:0)) lines.push("未來 30 天沒有節日或紀念日。");
   lines.forEach((line,i)=>{if(i)box.appendChild(document.createElement("br"));box.appendChild(document.createTextNode(line));});
+  renderHolidaySettings(data.calendar.holidaySettings||{
+    region:data.calendar.holidayRegion,profiles:data.calendar.holidayProfiles,
+    religiousMode:data.calendar.religiousHolidayMode});
   renderAnniversaries(data.anniversaries||[]);
 }
 let editingAnniversaryId=null;
@@ -1857,6 +1873,23 @@ $("anniversary-add")?.addEventListener("click",async()=>{
   }catch{toast(editingAnniversaryId?"修改不了，請檢查名稱和日期。":"加入不了，請檢查名稱和日期。",false);}
 });
 $("anniversary-cancel-edit")?.addEventListener("click",resetAnniversaryForm);
+$("holiday-settings-save")?.addEventListener("click",async()=>{
+  const region=$("holiday-region").value;
+  const profiles=[...(HOLIDAY_REGION_PROFILES[region]||[])];
+  if($("holiday-international").checked||!profiles.length) profiles.push("international");
+  if($("holiday-islamic").checked) profiles.push("islamic");
+  if($("holiday-christian").checked) profiles.push("christian");
+  const btn=$("holiday-settings-save"); btn.disabled=true;
+  try{
+    const data=await api("/api/holiday-settings",{method:"POST",body:JSON.stringify({
+      settings:{region:region==="HK_TW"?"HK":region==="INTL"?"INTL":region,
+        profiles:[...new Set(profiles)],
+        religiousMode:$("holiday-religious-mode").value}})});
+    renderHolidaySettings(data.settings);
+    toast("節日地區儲存好了。",false); loadRelationship();
+  }catch{ toast("節日地區儲存不了，再試一次吧。",false); }
+  finally{ btn.disabled=false; }
+});
 
 /* ---------- companion settings ---------- */
 let savedCompanionSettings=null;
@@ -2065,13 +2098,13 @@ $("logout-btn").addEventListener("click", async () => {
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=111", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=112", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v111"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v112"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v111", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v112", "1"); } catch (e) {}
       location.reload();
     }
   });

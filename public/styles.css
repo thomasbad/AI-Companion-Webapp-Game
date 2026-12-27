@@ -380,3 +380,8 @@ input:focus, textarea:focus { border-color: var(--pink); }
 .companion-settings-form textarea{width:100%;resize:vertical;color:var(--text)}
 .companion-settings-form .primary{width:100%;min-height:50px}
 .anniversary-form .row .primary,.anniversary-form .row .ghost{flex:1;margin-top:0}
+.holiday-settings-form{display:flex;flex-direction:column;gap:.55rem;margin-top:.7rem}
+.holiday-settings-form label{display:flex;flex-direction:column;gap:.35rem;font-size:.92rem}
+.holiday-settings-form label.check-row{flex-direction:row;align-items:center}
+.holiday-settings-form select{width:100%;min-height:44px}
+.holiday-settings-form .primary{width:100%}

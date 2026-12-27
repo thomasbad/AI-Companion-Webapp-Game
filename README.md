@@ -48,7 +48,8 @@ mode examples of what the app looks like on your phone:
   Settings, and colours replies without guilt-tripping; plus a
   region-based festival & anniversary calendar (install asks your
   country/region and which cultural/religious observances to include or
-  avoid — never inferred; Islamic holidays are handled respectfully,
+  avoid — never inferred, and the region table can be changed any time
+  in Settings; Islamic holidays are handled respectfully,
   including Ramadan fasting), anniversaries auto-remembered from
   dialogue (first install, first intimate moment, dates you ask her to
   remember) plus your own, all viewable/addable/editable/deletable

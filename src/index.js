@@ -20,7 +20,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 //   compatible endpoint, a self-hosted gateway, ...). The API key secret
 //   is CHAT_API_KEY (OPENROUTER_API_KEY is still accepted as a fallback
 //   so existing installations keep working unchanged).
-const WORKER_VERSION = "v111";
+const WORKER_VERSION = "v112";
 // Bounded debug log (ring buffer in D1): at most 300 rows, each detail
 // truncated to 500 chars, so the table stays under ~200KB forever.
 // Never log chat text, PINs, tokens, or API keys.
@@ -492,7 +492,7 @@ const HOLIDAY_PROFILE_NAMES = new Set([
   "international", "hk", "tw", "cn", "sg", "my", "id", "jp", "kr",
   "us", "gb", "ca", "au", "nz", "in", "islamic", "christian",
 ]);
-function holidaySettings(env) {
+function defaultHolidaySettings(env) {
   const region = String(env.HOLIDAY_REGION || DEFAULT_HOLIDAY_REGION || "")
     .trim().toUpperCase().slice(0, 16);
   let profiles = String(env.HOLIDAY_PROFILES || DEFAULT_HOLIDAY_PROFILES || "international")
@@ -507,6 +507,35 @@ function holidaySettings(env) {
     if (Array.isArray(parsed)) customHolidays = parsed.slice(0, 100);
   } catch { customHolidays = []; }
   return { region, profiles: [...new Set(profiles)], religiousMode, customHolidays };
+}
+// User-selectable in Settings: persisted choice overrides install defaults.
+// Religion packs are only ever added by explicit user selection.
+function cleanHolidaySettings(value, fallback) {
+  const o = (value && typeof value === "object" && !Array.isArray(value)) ? value : {};
+  const region = String(o.region ?? fallback.region ?? "").trim().toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, "").slice(0, 16) || fallback.region;
+  const rawProfiles = Array.isArray(o.profiles) ? o.profiles
+    : String(o.profiles ?? "").split(",");
+  let profiles = [...new Set(rawProfiles.map((x) => String(x).trim().toLowerCase())
+    .filter((x) => HOLIDAY_PROFILE_NAMES.has(x)))];
+  if (!profiles.length) profiles = [...fallback.profiles];
+  const modeRaw = String(o.religiousMode ?? o.religiousHolidayMode ?? fallback.religiousMode)
+    .trim().toLowerCase();
+  const religiousMode = ["off", "respectful", "celebrate"].includes(modeRaw)
+    ? modeRaw : fallback.religiousMode;
+  return { region, profiles, religiousMode, customHolidays: fallback.customHolidays || [] };
+}
+async function getHolidaySettings(env) {
+  const fallback = defaultHolidaySettings(env);
+  const saved = await getSettingJson(env, "holiday_settings", null).catch(() => null);
+  return saved ? cleanHolidaySettings(saved, fallback) : fallback;
+}
+async function saveHolidaySettings(env, value) {
+  const clean = cleanHolidaySettings(value, await getHolidaySettings(env));
+  await setSettingJson(env, "holiday_settings", {
+    region: clean.region, profiles: clean.profiles, religiousMode: clean.religiousMode,
+  });
+  return clean;
 }
 const isoDate = (y, m, d) => `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 function nthWeekday(year, month, weekday, n) {
@@ -714,8 +743,7 @@ function holidayPack(profile, year) {
   };
   return (packs[profile] ? packs[profile]() : []).filter(Boolean);
 }
-function festivalsForYear(env, year) {
-  const settings = holidaySettings(env);
+function festivalsForYear(env, year, settings = defaultHolidaySettings(env)) {
   const seen = new Set();
   const out = [];
   const push = (e) => {
@@ -996,7 +1024,8 @@ async function calendarContext(env){
     "FROM anniversaries ORDER BY month,day,id").all().catch(()=>({results:[]}));
   const anniversaries=(rows.results||[]).map(a=>({...a,repeat_yearly:!!a.repeat_yearly,
     date:anniversaryOccurrence(a,today)}));
-  const rawEvents=[...festivalsForYear(env,year),...festivalsForYear(env,year+1),
+  const hs=await getHolidaySettings(env);
+  const rawEvents=[...festivalsForYear(env,year,hs),...festivalsForYear(env,year+1,hs),
     ...anniversaries.filter(a=>a.date).map(a=>({id:a.id,title:a.title,date:a.date,
       kind:"anniversary",category:"anniversary",leadDays:a.lead_days,note:a.note||"",
       source:a.source||"manual"}))];
@@ -1009,11 +1038,11 @@ async function calendarContext(env){
   const celebratedRow=await env.DB.prepare("SELECT value FROM settings WHERE key='calendar_celebrated'").first().catch(()=>null);
   let celebrated={}; try{celebrated=JSON.parse(celebratedRow?.value||"{}");}catch{}
   const todayEvents=events.filter(e=>e.daysUntil===0);
-  const hs=holidaySettings(env);
   return {today,todayEvents,upcoming:events.filter(e=>e.daysUntil>0).slice(0,8),
     anniversaries,celebrationPending:todayEvents.length>0&&celebrated.date!==today,
     holidayRegion:hs.region,holidayProfiles:hs.profiles,
-    religiousHolidayMode:hs.religiousMode};
+    religiousHolidayMode:hs.religiousMode,
+    holidaySettings:{region:hs.region,profiles:hs.profiles,religiousMode:hs.religiousMode}};
 }
 function relationshipPrompt(state,cal){
   const band=(v,lo,mid,hi)=>v<35?lo:v<70?mid:hi;
@@ -1048,7 +1077,8 @@ async function handleRelationship(env){
   return json({relationship,calendar:{today:cal.today,todayEvents:cal.todayEvents,
     upcoming:cal.upcoming,celebrationPending:cal.celebrationPending,
     holidayRegion:cal.holidayRegion,holidayProfiles:cal.holidayProfiles,
-    religiousHolidayMode:cal.religiousHolidayMode},anniversaries:cal.anniversaries});
+    religiousHolidayMode:cal.religiousHolidayMode,holidaySettings:cal.holidaySettings},
+    anniversaries:cal.anniversaries});
 }
 async function handleRelationshipUpdate(env,body){
   if(body?.reset===true) return json({relationship:await saveRelationship(env,{...REL_DEFAULT,lastChatDate:"",streak:0})});
@@ -2397,7 +2427,7 @@ async function handleImport(env, body) {
   const inFacts = body.facts || [];
   const inSummaries = body.summaries || [];
   const inAnniversaries = body.anniversaries || [];
-  if (!inMessages.length && !inFacts.length && !inSummaries.length && !inAnniversaries.length && !body.relationship && !body.companionSettings) {
+  if (!inMessages.length && !inFacts.length && !inSummaries.length && !inAnniversaries.length && !body.relationship && !body.companionSettings && !body.holiday) {
     return err("invalid import file: no records found");
   }
   if (inMessages.length > 20000 || inFacts.length > 500 || inSummaries.length > 100 || inAnniversaries.length > 100) {
@@ -2564,6 +2594,10 @@ async function handleImport(env, body) {
     if (body.companionSettings && typeof body.companionSettings === "object" && !Array.isArray(body.companionSettings)) {
       const existingCs = await env.DB.prepare("SELECT value FROM settings WHERE key='companion_settings'").first();
       if (!existingCs) await saveCompanionSettings(env, body.companionSettings);
+    }
+    if (body.holiday && typeof body.holiday === "object" && !Array.isArray(body.holiday)) {
+      const existingHoliday = await getSettingJson(env, "holiday_settings", null);
+      if (!existingHoliday) await saveHolidaySettings(env, body.holiday);
     }
     if (body.relationship && typeof body.relationship === "object" && !Array.isArray(body.relationship)) {
       const existingRel = await env.DB.prepare("SELECT value FROM settings WHERE key='relationship_state'").first();
@@ -2904,6 +2938,22 @@ async function handleApi(request, env, url, ctx) {
 
   if (path === "/api/relationship" && method === "GET") return handleRelationship(env);
   if (path === "/api/relationship" && method === "POST") return handleRelationshipUpdate(env, jsonBody);
+  if (path === "/api/holiday-settings" && method === "GET") {
+    const hs = await getHolidaySettings(env);
+    return json({ settings: { region: hs.region, profiles: hs.profiles,
+      religiousMode: hs.religiousMode } });
+  }
+  if (path === "/api/holiday-settings" && method === "POST") {
+    const hs = await saveHolidaySettings(env, jsonBody?.settings || jsonBody);
+    const cal = await calendarContext(env);
+    return json({ settings: { region: hs.region, profiles: hs.profiles,
+      religiousMode: hs.religiousMode },
+      calendar: { today: cal.today, todayEvents: cal.todayEvents,
+        upcoming: cal.upcoming, holidayRegion: cal.holidayRegion,
+        holidayProfiles: cal.holidayProfiles,
+        religiousHolidayMode: cal.religiousHolidayMode,
+        holidaySettings: cal.holidaySettings } });
+  }
   if (path === "/api/companion-settings" && method === "GET") {
     return json({ settings: await getCompanionSettings(env) });
   }
@@ -2915,7 +2965,8 @@ async function handleApi(request, env, url, ctx) {
     return json({ anniversaries: cal.anniversaries, calendar: {
       today: cal.today, todayEvents: cal.todayEvents, upcoming: cal.upcoming,
       holidayRegion: cal.holidayRegion, holidayProfiles: cal.holidayProfiles,
-      religiousHolidayMode: cal.religiousHolidayMode } });
+      religiousHolidayMode: cal.religiousHolidayMode,
+      holidaySettings: cal.holidaySettings } });
   }
   if (path === "/api/anniversaries" && method === "POST") return handleAnniversaryCreate(env, jsonBody);
   const anniversaryItem = path.match(/^\/api\/anniversaries\/(\d+)$/);
