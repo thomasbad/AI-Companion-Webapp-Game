@@ -194,7 +194,9 @@ them after deploying), then:
 ```bash
 python3 scripts/configure.py
 node --check public/app.js
+node --check public/sw.js
 node --check src/index.js
+node --check src/character.js
 ```
 
 Set the four secrets (run each command and type/paste the value at the
@@ -225,7 +227,7 @@ placeholder. Deploying prints your URL:
    directory layout, then run
 
    ```bash
-   COMPANION_URL=https://<your-url> UPLOAD_TOKEN=<your-token> \
+   COMPANION_URL=https://<your-url> UPLOAD_TOKEN_FILE=~/.companion-upload-token \
      python3 scripts/seed-assets.py public/assets/hi \
        public/assets/bedroom-bg.webp public/assets/icon-192.png \
        public/assets/icon-512.png public/assets/apple-touch-icon.png
@@ -380,9 +382,9 @@ selfies, 5 videos. Each item must be under 700KB (portrait WebP selfies
 and about-5-second MP4 videos recommended).
 
 ```bash
-COMPANION_URL=https://<your-url> UPLOAD_TOKEN=<your-token> \
+COMPANION_URL=https://<your-url> UPLOAD_TOKEN_FILE=~/.companion-upload-token \
   python3 scripts/seed-pool.py selfie selfie-01.webp selfie-02.webp
-COMPANION_URL=https://<your-url> UPLOAD_TOKEN=<your-token> \
+COMPANION_URL=https://<your-url> UPLOAD_TOKEN_FILE=~/.companion-upload-token \
   python3 scripts/seed-pool.py video clip-01.mp4 clip-02.mp4
 ```
 

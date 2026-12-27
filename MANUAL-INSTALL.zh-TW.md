@@ -172,7 +172,9 @@ wrangler d1 execute ai-companion --remote --file=./schema.sql
 ```bash
 python3 scripts/configure.py
 node --check public/app.js
+node --check public/sw.js
 node --check src/index.js
+node --check src/character.js
 ```
 
 設定四個 secrets（逐一執行，在提示中親自貼上／輸入）：
@@ -198,7 +200,7 @@ wrangler deploy
 2. **部署後批量直傳到 D1**：檔案仍按同樣目錄結構放好，然後執行
 
    ```bash
-   COMPANION_URL=https://<你的網址> UPLOAD_TOKEN=<你的token> \
+   COMPANION_URL=https://<你的網址> UPLOAD_TOKEN_FILE=~/.companion-upload-token \
      python3 scripts/seed-assets.py public/assets/hi \
        public/assets/bedroom-bg.webp public/assets/icon-192.png \
        public/assets/icon-512.png public/assets/apple-touch-icon.png
@@ -338,9 +340,9 @@ python3 scripts/calibrate-bust.py check config.json public/assets/hi
 約 5 秒）。
 
 ```bash
-COMPANION_URL=https://<你的網址> UPLOAD_TOKEN=<你的token> \
+COMPANION_URL=https://<你的網址> UPLOAD_TOKEN_FILE=~/.companion-upload-token \
   python3 scripts/seed-pool.py selfie selfie-01.webp selfie-02.webp
-COMPANION_URL=https://<你的網址> UPLOAD_TOKEN=<你的token> \
+COMPANION_URL=https://<你的網址> UPLOAD_TOKEN_FILE=~/.companion-upload-token \
   python3 scripts/seed-pool.py video clip-01.mp4 clip-02.mp4
 ```
 

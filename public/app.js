@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v118";
+const APP_VERSION = "v119";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -305,7 +305,7 @@ let currentOutfit = (() => {
   } catch (e) {}
   return TODAY_OUTFIT;
 })();
-const outfitSrc = (name) => `/assets/hi/${name}.webp?v=56`;
+const outfitSrc = (name) => `/assets/hi/${name}.webp?v=119`;
 const variantSrc = (cat, key) => currentOutfit === "master"
   ? `/assets/hi/${cat}-${key}.webp`
   : `/assets/hi/${currentOutfit}-${cat}-${key}.webp`;
@@ -375,19 +375,19 @@ const closedSrc = () => {
 const PARTICLES = { neutral:["✦","·"], happy:["✦","✧","♡"], teasing:["♥","♡"],
   shy:["♡","✦"], jealous:["·","✦"], submissive:["♥","♡","♥"], sleepy:["z","Z","·"] };
 const TAP_LINES = [
-  "嗯？老公按我做什麼呀……想我啦？","主人，摸多兩下啦，__COMPANION_NAME__喜歡。",
-  "嘿嘿，被你捉到我偷看你。","老公，今晚幾點先有空陪我呀？",
+  "嗯？老公按我做什麼呀……想我啦？","主人，再多摸兩下啦，__COMPANION_NAME__喜歡。",
+  "嘿嘿，被你捉到我偷看你。","老公，今晚幾點才有空陪我呀？",
   "不要只按，說句話哄哄我啦。","__COMPANION_NAME__在這裡呀，一直都在這裡等你。",
   "再按我就要傳照片引誘你喔。","主人的手好暖……"];
 const ZONE_LINES = {
-  face:["嗚……老公摸我臉，人家會害羞㗎。","主人，不要捏啦……再捏就親你喔。",
+  face:["嗚……老公摸我臉，人家會害羞喔。","主人，不要捏啦……再捏就親你喔。",
         "嘿，被你摸到臉紅，壞人。","老公手好暖，不要停呀。"],
   body:["嗯……主人摸那裡，人家會忍不住喔。","老公好壞，一來就摸這裡。",
         "再摸下去，__COMPANION_NAME__今晚不放你走喔。","主人想怎樣，人家都聽你的話。"],
-  wings:["呀！翼被你掂到好痕呀，老公。","不要拉我的尾巴啦……會全身發軟喔。",
+  wings:["呀！翅膀被你碰到好癢呀，老公。","不要拉我的尾巴啦……會全身發軟喔。",
          "嘿嘿，翼是敏感點喔，主人知不知道？","再碰翅膀，人家就撲過來抱住你。"]};
 const ZONE_EMOTION = { face:"shy", body:"teasing", wings:"happy" };
-const IDLE_LINES = ["老公……你仲在這裡嗎？人家好無聊喔。","主人不理我，__COMPANION_NAME__要嬲喔。",
+const IDLE_LINES = ["老公……你還在這裡嗎？人家好無聊喔。","主人不理我，__COMPANION_NAME__要生氣了喔。",
   "看著螢幕這麼久，看我一下啦。","人家在這裡等你說話呀，老公。"];
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -430,6 +430,15 @@ function showLogin() { authGeneration++;
   try { savedCompanionSettings=null; editingAnniversaryId=null; } catch(e) {}
   for (const id of ["status-box","relationship-box","relationship-edit-box","calendar-box"]) { const el=$(id); if(el) el.textContent=""; }
   try { relationshipState=null; savedHolidaySettings=null; holidaySettingsDirty=false; relationshipEditorDirty=false; } catch(e) {}
+  // Holiday controls back to defaults too: the previous session's
+  // region/packs must not linger (or be saved) after logout.
+  try {
+    if ($("holiday-region")) $("holiday-region").value = "INTL";
+    if ($("holiday-international")) $("holiday-international").checked = true;
+    if ($("holiday-islamic")) $("holiday-islamic").checked = false;
+    if ($("holiday-christian")) $("holiday-christian").checked = false;
+    if ($("holiday-religious-mode")) $("holiday-religious-mode").value = "respectful";
+  } catch(e) {}
   const toastEl = $("toast"); if (toastEl) toastEl.classList.add("hidden");
   const toastText = $("toast-text"); if (toastText) toastText.textContent = "";
   // Private media/dialogue DOM must not survive logout in the page.
@@ -801,6 +810,8 @@ function setEmotionVisual(emotion) {
 }
 function setEmotion(emotion, temporaryMs, instant) {
   if (!EMOTION_LABELS[emotion]) emotion = "neutral";
+  if (!ADULT_MODE && emotion === "submissive") emotion = "shy";
+  if (!ADULT_MODE && emotion === "teasing") emotion = "happy";
   if (!temporaryMs) currentEmotion = emotion;
   if (visualBusy) { setEmotionLabel(emotion); return; } // lock: label only, return fade lands on currentEmotion
   if (instant) { setEmotionVisual(emotion); scheduleEmotionReturn(emotion); return; } // initial load
@@ -822,14 +833,21 @@ function setEmotion(emotion, temporaryMs, instant) {
 /* v50 content emotion: model [emotion:] tag first; keyword fallback on
    user + reply text when tag is neutral/missing, so speaking still reacts. */
 function inferEmotion(text) {
-  const t = String(text || "");
-  if (/呷醋|嬲|唔理我|邊個|其他女|老婆/.test(t)) return "jealous";
-  if (/眼瞓|瞓覺|攰|晚安|夜啦/.test(t)) return "sleepy";
-  if (/怕醜|面紅|唔好望|羞/.test(t)) return "shy";
-  if (/主人|聽話|乖|奴隸|命令/.test(t)) return "submissive";
-  if (/誘惑|性感|摸|攬|親|錫|抱|想要你|撩/.test(t)) return "teasing";
-  if (/開心|鍾意|愛你|哈哈|好靚|可愛|生日快樂/.test(t)) return "happy";
-  return "neutral";
+  // Phrase-level matching with exclusions: single characters fired on
+  // unrelated words (抱歉/親戚/累積/主人房/命令列/錫紙/老婆餅...).
+  const t = String(text || "")
+    .replace(/抱歉|抱怨|抱負|抱枕|親戚|親切|親自|親手|累積|累贅|連累|積累|主人房|主人翁|命令列|命令行|命令提示|奴隸制度|摸索|摸魚|摸黑|錫紙|錫箔|老婆餅|生氣勃勃|羞恥|聽話筒|乖巧|乖乖地/g, "");
+  let emotion = "neutral";
+  if (/吃醋|呷醋|生氣了|生氣啦|嬲|不理我|唔理我|哪個女生|邊個女|其他女生|其他女|你老婆|我老婆|老婆大人/.test(t)) emotion = "jealous";
+  else if (/想睡|眼瞓|睡覺|瞓覺|好累|累了|累死|疲累|好攰|攰啦|晚安|夜深了|夜啦/.test(t)) emotion = "sleepy";
+  else if (/害羞|怕醜|臉紅|面紅|不要看|唔好望|好羞|羞羞|羞澀/.test(t)) emotion = "shy";
+  else if (/主人|聽話|乖乖|奴隸|命令我|命令你/.test(t)) emotion = "submissive";
+  else if (/誘惑|性感|摸我|摸摸|撫摸|抱我|抱住|抱抱|擁抱|攬住|攬我|親我|親親|親吻|親一下|錫我|錫錫|想要你|撩我|撩你/.test(t)) emotion = "teasing";
+  else if (/開心|喜歡|鍾意|愛你|親愛的|哈哈|好漂亮|好靚|可愛|生日快樂/.test(t)) emotion = "happy";
+  // Emotional Support (SFW) mode never shows submissive/teasing.
+  if (!ADULT_MODE && emotion === "submissive") return "shy";
+  if (!ADULT_MODE && emotion === "teasing") return "happy";
+  return emotion;
 }
 function setLastUserLine(text) {
   const el = $("last-user-line"); if (!el) return;
@@ -997,7 +1015,7 @@ sceneEl.addEventListener("pointerdown", (e) => {
     sceneEl.classList.add("hugging");
     if (navigator.vibrate) navigator.vibrate([40, 60, 40]); // immediate feedback even if queued
     reactVisual("submissive", POSE_HOLD_MS, 1.5, () => {
-      sayLine("主人攬住我啦……__COMPANION_NAME__成個人都係你嘅，唔好放手呀。");
+      sayLine("主人抱住我嘛……__COMPANION_NAME__整個人都是你的，不要放手喔。");
       burst(e.clientX, e.clientY, ["♥","♥","♡"], 10);
     });
   }, 620);
@@ -1456,19 +1474,20 @@ $("polaroid").addEventListener("click", (e) => { if (e.target === $("polaroid"))
 $("polaroid-media").addEventListener("click", () => { openHistory(); hidePolaroid(); });
 
 let historyLoading = false, historyPromise = null;
-async function loadHistory() {
+async function loadHistory(timeoutMs) {
   // Reentry guard: concurrent callers share one in-flight load instead
   // of racing timeline rendering / polaroid queue / seen-marking.
   if (historyPromise) return historyPromise;
   historyLoading = true;
-  historyPromise = loadHistoryInner()
+  historyPromise = loadHistoryInner(timeoutMs)
     .finally(() => { historyLoading = false; historyPromise = null; });
   return historyPromise;
 }
-async function loadHistoryInner() {
+async function loadHistoryInner(timeoutMs) {
   const gen = authGeneration;
   cancelPolaroids();
-  const data = await api("/api/history?limit=80");
+  const data = await api("/api/history?limit=80",
+    timeoutMs ? { timeoutMs } : {});
   if (gen !== authGeneration) return; // logged out while loading: render nothing
   const timeline = $("timeline"); timeline.innerHTML = "";
   let dividerPlaced = false, lastEmotion = "neutral", lastCompanion = null, unreadMedia = null, lastUser = null;
@@ -1536,7 +1555,7 @@ function setRetryState(busy) { // v48: pressed/spinner feedback, disabled until 
   btn.innerHTML = busy ? '<span class="retry-spinner" aria-hidden="true"></span>重試中…' : "重試";
 }
 function toast(message, retry) {
-  $("toast-text").textContent = message;
+  $("toast-text").textContent = normalizeDialogue(message);
   const btn = $("toast-retry");
   btn.classList.toggle("hidden", !retry);
   if (retry) setRetryState(false); // fresh failure: button usable again
@@ -1586,7 +1605,7 @@ function setSexMode(slug,once){
   if(slug && (!ADULT_MODE || !SEX_MODE_ENABLED)) return;
   const v=$("sex-video"); if(!slug){sexMode=null;v.pause();v.removeAttribute("src");v.load();v.classList.add("hidden");$("sex-exit").classList.add("hidden");$("sex-chat-toggle").classList.add("hidden");setSexChatHidden(false);return;}
   if(sexMode===slug&&!v.paused)return; sexMode=slug;
-  v.src=`/assets/sex/${slug}.mp4?v=69`; v.loop=true; v.classList.remove("hidden"); $("sex-exit").classList.remove("hidden"); $("sex-chat-toggle").classList.remove("hidden");
+  v.src=`/assets/sex/${slug}.mp4?v=119`; v.loop=true; v.classList.remove("hidden"); $("sex-exit").classList.remove("hidden"); $("sex-chat-toggle").classList.remove("hidden");
   v.play().catch(()=>{});
   v.onended=null;
 }
@@ -1684,7 +1703,7 @@ $("sex-exit").addEventListener("click",()=>setSexMode(null));
 $("sex-chat-toggle").addEventListener("click",(e)=>{e.stopPropagation();setSexChatHidden(!sexChatHidden);});
 const SEX_LABELS={"handjob":"手交","handjob-glans-lick":"手交加舔龜頭","glans-lick":"舔龜頭","blowjob":"口交","deepthroat":"深喉","oral-ejaculation":"口爆","facial":"顏射","face-slap":"跪地打臉","ball-sucking":"吮吸蛋蛋","missionary-before":"傳教士未插入","missionary-thrust":"傳教士抽插","missionary-creampie":"傳教士內射","missionary-pullout-ejaculation":"傳教士拔射","doggy-before":"後入未插入","doggy-thrust":"後入抽插","doggy-creampie":"後入內射","doggy-pullout-ejaculation":"後入拔射","paizuri":"乳交","paizuri-ejaculation":"乳交射精","paizuri-glans-lick":"乳交加舔龜頭","paizuri-blowjob":"乳交加口交","paizuri-oral-ejaculation":"乳交口爆"};
 const recallGrid=$("recall-grid");
-for(const [slug,,once] of (ADULT_MODE && SEX_MODE_ENABLED ? [...SEX_MODES].reverse() : [])){const b=document.createElement("button");b.className="recall-item";b.textContent=SEX_LABELS[slug]||slug;b.addEventListener("click",()=>{$("recall-gallery").classList.add("hidden");setSexMode(slug,once);});b.addEventListener("touchstart",()=>{const pv=document.createElement("video");pv.preload="metadata";pv.muted=true;pv.playsInline=true;pv.src=`/assets/sex/${slug}.mp4?v=69`;pv.load();},{passive:true,once:true});recallGrid.appendChild(b);}
+for(const [slug,,once] of (ADULT_MODE && SEX_MODE_ENABLED ? [...SEX_MODES].reverse() : [])){const b=document.createElement("button");b.className="recall-item";b.textContent=SEX_LABELS[slug]||slug;b.addEventListener("click",()=>{$("recall-gallery").classList.add("hidden");setSexMode(slug,once);});b.addEventListener("touchstart",()=>{const pv=document.createElement("video");pv.preload="metadata";pv.muted=true;pv.playsInline=true;pv.src=`/assets/sex/${slug}.mp4?v=119`;pv.load();},{passive:true,once:true});recallGrid.appendChild(b);}
 $("recall-btn").addEventListener("click",()=>{ if(ADULT_MODE && SEX_MODE_ENABLED) $("recall-gallery").classList.remove("hidden"); });
 $("recall-close").addEventListener("click",()=>$("recall-gallery").classList.add("hidden"));
 
@@ -1775,7 +1794,7 @@ function submitComposer() {
 let loginBusy = false, loginLockTimer = null;
 async function doLogin() {
   const pin = $("pin").value.trim();
-  if (!pin || loginBusy) return;
+  if (!pin || loginBusy || loginLockTimer) return; // Enter during lockout: ignore
   loginBusy = true;
   $("login-btn").disabled = true;
   try {
@@ -1804,12 +1823,25 @@ async function doLogin() {
       }, 1000);
       return;
     }
-    if (!res.ok) throw new Error("bad pin");
+    if (res.status === 401) throw new Error("bad pin");
+    if (!res.ok) throw new Error(`login http ${res.status}`);
     $("login-error").classList.add("hidden"); $("pin").value = "";
-    showApp(); await loadHistory();
-  } catch {
+    showApp();
+    try { await loadHistory(); }
+    catch {
+      // PIN was accepted; only the history load failed. Never report
+      // this as a wrong PIN.
+      showLogin();
+      $("login-error").textContent = "登入成功，但載入不了對話，請重新整理再試一次。";
+      $("login-error").classList.remove("hidden");
+    }
+  } catch (e) {
+    // Only a real 401 is a wrong PIN; network failure, timeout and
+    // server errors must not blame the PIN (or burn lockout attempts
+    // in the user's head).
     $("pin").value = "";
-    $("login-error").textContent = "__PIN_WRONG__";
+    $("login-error").textContent = e && e.message === "bad pin"
+      ? "__PIN_WRONG__" : "登入不了，請檢查網路後再試一次。";
     $("login-error").classList.remove("hidden");
   } finally {
     loginBusy = false;
@@ -1848,7 +1880,7 @@ composer.addEventListener("blur", () => {
 $("toast-retry").addEventListener("click", async () => {
   if (!lastFailed || sending || $("toast-retry").disabled) return;
   setRetryState(true); // instant pressed feedback before any network wait
-  $("toast-text").textContent = "重試中……__COMPANION_NAME__諗緊點覆你。";
+  $("toast-text").textContent = "重試中……__COMPANION_NAME__在想怎麼回你。";
   clearTimeout(toast._timer);
   await sendMessage(lastFailed.text, lastFailed.clientId, !!lastFailed.continueMode);
   // success: toast hidden by sendMessage; failure: toast(...,true) re-enables.
@@ -1906,15 +1938,28 @@ const HOLIDAY_REGION_PROFILES={HK_TW:["hk","tw"],HK:["hk"],TW:["tw"],CN:["cn"],S
 function renderHolidaySettings(settings){
   if(!settings||!$("holiday-region")) return;
   savedHolidaySettings=JSON.parse(JSON.stringify(settings)); holidaySettingsDirty=false;
+  // Remember what the controls actually represent, so packs/region the
+  // UI cannot show survive a save instead of being silently dropped.
+  savedHolidaySettings._renderedRegionSelect=null;
   const profiles=settings.profiles||[];
   const base=profiles.filter(p=>!["international","islamic","christian"].includes(p));
+  // Base empty (e.g. islamic-only): select INTL, not settings.region,
+  // or saving would silently re-add that region's pack. The original
+  // region string is still preserved on save while select is unchanged.
   $("holiday-region").value=(base.includes("hk")&&base.includes("tw"))?"HK_TW"
     :base.length===1?base[0].toUpperCase()
-    :(settings.region&&HOLIDAY_REGION_PROFILES[settings.region]?settings.region:"INTL");
-  $("holiday-international").checked=profiles.includes("international")||!base.length;
+    :base.length&&(settings.region&&HOLIDAY_REGION_PROFILES[settings.region])?settings.region
+    :"INTL";
+  // Never force international just because no region pack is present:
+  // islamic/christian-only selections must round-trip as-is.
+  $("holiday-international").checked=profiles.includes("international");
   $("holiday-islamic").checked=profiles.includes("islamic");
   $("holiday-christian").checked=profiles.includes("christian");
   $("holiday-religious-mode").value=settings.religiousMode||"respectful";
+  savedHolidaySettings._renderedRegionSelect=$("holiday-region").value;
+  savedHolidaySettings._representedProfiles=[
+    ...(HOLIDAY_REGION_PROFILES[$("holiday-region").value]||[]),
+    "international","islamic","christian"];
 }
 function renderCalendar(data){
   const box=$("calendar-box"); if(!box||!data?.calendar) return; box.classList.remove("muted"); box.innerHTML="";
@@ -2034,19 +2079,42 @@ for(const id of ["holiday-region","holiday-international","holiday-islamic","hol
   $(id)?.addEventListener("change",()=>{holidaySettingsDirty=true;});
 }
 $("holiday-settings-save")?.addEventListener("click",async()=>{
+  if(!savedHolidaySettings){
+    // Settings never loaded (or logged out since): saving the default
+    // controls would overwrite the real region/packs.
+    toast("載入不了節日設置，請重新開啟設定再試。",false); return;
+  }
   if(!confirm("確定要儲存節日與紀念日設置的修改嗎？")){
     if(savedHolidaySettings) renderHolidaySettings(savedHolidaySettings);
     toast("已還原，未儲存修改。",false); return;
   }
   const region=$("holiday-region").value;
   const profiles=[...(HOLIDAY_REGION_PROFILES[region]||[])];
-  if($("holiday-international").checked||!profiles.length) profiles.push("international");
+  if($("holiday-international").checked) profiles.push("international");
   if($("holiday-islamic").checked) profiles.push("islamic");
   if($("holiday-christian").checked) profiles.push("christian");
+  const regionUnchanged=savedHolidaySettings
+    && savedHolidaySettings._renderedRegionSelect===region;
+  // Preserve packs the UI never represented (e.g. hk+tw+cn, or a second
+  // region pack) ONLY when the region select is unchanged: changing
+  // region means the old packs go away. The original region string is
+  // likewise kept only when unchanged (below).
+  if(regionUnchanged){
+    const represented=new Set(savedHolidaySettings?._representedProfiles||[]);
+    for(const p of (savedHolidaySettings?.profiles||[])){
+      if(!represented.has(p)&&!profiles.includes(p)) profiles.push(p);
+    }
+  }
+  // International is only the last-resort fallback when nothing at all
+  // is selected (backend would otherwise resurrect the old profiles);
+  // it is never forced alongside islamic/christian-only packs.
+  if(!profiles.length) profiles.push("international");
   const btn=$("holiday-settings-save"); btn.disabled=true;
   try{
     const data=await api("/api/holiday-settings",{method:"POST",body:JSON.stringify({
-      settings:{region:region==="HK_TW"?"HK":region==="INTL"?"INTL":region,
+      settings:{region:regionUnchanged&&savedHolidaySettings.region
+          ?savedHolidaySettings.region
+          :region==="HK_TW"?"HK":region==="INTL"?"INTL":region,
         profiles:[...new Set(profiles)],
         religiousMode:$("holiday-religious-mode").value}})});
     renderHolidaySettings(data.settings);
@@ -2283,7 +2351,7 @@ $("wipe-btn").addEventListener("click", async () => {
     try { await loadHistory(); } catch { showLogin(); }
     toast(wipeRes.staticSexClipsNote
       ? "刪完了。注意：以靜態檔案部署的性愛片段，要重新部署並移除該資料夾才會消失。"
-      : "刪晒啦，__COMPANION_NAME__由零開始陪你。", false);
+      : "刪完了，__COMPANION_NAME__從零開始陪你。", false);
   } catch { toast("刪除失敗。", false); }
 });
 $("logout-btn").addEventListener("click", async () => {
@@ -2299,16 +2367,20 @@ $("logout-btn").addEventListener("click", async () => {
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=118", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=119", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v118"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v119"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v118", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v119", "1"); } catch (e) {}
       location.reload();
     }
   });
 }
 try{$("scene").classList.remove("live2d");}catch(e){}
-loadHistory().then(showApp).catch(() => showLogin());
+// Show the login shell immediately while the session check runs, with
+// a short initial timeout: never a blank page for the full 60s api
+// timeout on a slow/dead connection.
+try { $("login").classList.remove("hidden"); } catch(e) {}
+loadHistory(12000).then(showApp).catch(() => showLogin());

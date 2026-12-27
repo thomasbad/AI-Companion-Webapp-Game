@@ -3,7 +3,7 @@
 
 Usage:
   COMPANION_URL=https://<worker>.<subdomain>.workers.dev \
-  UPLOAD_TOKEN=<your token> \
+  UPLOAD_TOKEN_FILE=~/.companion-upload-token \
   python3 scripts/seed-assets.py public/assets/hi public/assets/bedroom-bg.webp
 
 Every file under a given directory is uploaded; its path relative to
@@ -20,7 +20,7 @@ renamed over the target. Exits non-zero if any file fails.
 import base64, json, os, re, sys, urllib.parse, urllib.request, urllib.error, uuid
 from pathlib import Path
 
-BASE = (os.environ.get("COMPANION_URL") or os.environ.get("SAYA_URL") or "").rstrip("/")
+BASE = (os.environ.get("COMPANION_URL") or os.environ.get("SAYA_URL") or "").strip().rstrip("/")
 TOKEN = os.environ.get("UPLOAD_TOKEN") or os.environ.get("SAYA_UPLOAD_TOKEN") or ""
 if not TOKEN and os.environ.get("UPLOAD_TOKEN_FILE"):
     _tf = Path(os.environ["UPLOAD_TOKEN_FILE"]).expanduser()
@@ -30,10 +30,44 @@ EXTS = {".webp", ".png", ".jpg", ".jpeg", ".mp4"}
 CHUNK = 600_000  # base64 chars per request, under the 900k endpoint cap
 
 if not BASE or not TOKEN:
-    sys.exit("set COMPANION_URL and UPLOAD_TOKEN env vars (your own deployment)")
-_u = urllib.parse.urlparse(BASE)
-if _u.scheme != "https" and _u.hostname not in ("localhost", "127.0.0.1", "::1"):
-    sys.exit("COMPANION_URL must be https:// (the upload token must not travel in plaintext)")
+    sys.exit("set COMPANION_URL and UPLOAD_TOKEN_FILE (path to a file containing your upload token; avoid inline UPLOAD_TOKEN in shell history)")
+def _validate_base_url(base):
+    # Clean exit on any malformed origin instead of a urllib traceback
+    # (illegal port raises ValueError on .port access, bad hostnames
+    # fail deep inside the request) -- and never send the token to a
+    # host that merely looks like the intended one.
+    import re as _re
+    if (not base or any(ord(c) <= 32 or ord(c) == 127 for c in base)
+            or "\\" in base):
+        sys.exit("COMPANION_URL must be https://host[:port] with no whitespace, backslashes or control characters")
+    u = urllib.parse.urlparse(base)
+    try:
+        port = u.port  # raises on out-of-range / illegal ports
+    except ValueError:
+        sys.exit("COMPANION_URL has an illegal port (must be 1-65535)")
+    host = u.hostname or ""
+    if u.scheme != "https" and host not in ("localhost", "127.0.0.1", "::1"):
+        sys.exit("COMPANION_URL must be https:// (the upload token must not travel in plaintext)")
+    if u.username or u.password or u.query or u.fragment or u.path not in ("", "/"):
+        sys.exit("COMPANION_URL must be origin-only: https://host[:port] with no path, credentials, query or fragment")
+    if port is not None and not (1 <= port <= 65535):
+        sys.exit("COMPANION_URL has an illegal port (must be 1-65535)")
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return
+    labels = host.split(".")
+    if (not host or len(host) > 253 or ".." in host
+            or host.startswith((".", "-")) or host.endswith((".", "-"))
+            or not _re.fullmatch(r"[A-Za-z0-9.-]+", host)
+            or any(not label or label.startswith("-") or label.endswith("-")
+                   or len(label) > 63 for label in labels)):
+        sys.exit("COMPANION_URL has an invalid hostname: use https://host[:port] with a real DNS hostname")
+_validate_base_url(BASE)
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    # Never follow redirects with the upload token: a redirect could
+    # send it to another origin. Fix COMPANION_URL instead.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+_OPENER = urllib.request.build_opener(_NoRedirect)
 
 def served_path(path):
     # Do NOT resolve symlinks here: mapping follows the path as given,
@@ -65,7 +99,7 @@ def post(payload, endpoint="/api/asset-upload"):
         data=json.dumps(payload).encode(), method="POST",
         headers={"content-type": "application/json", "x-upload-token": TOKEN})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with _OPENER.open(req, timeout=60) as r:
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode()

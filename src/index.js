@@ -20,7 +20,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 //   compatible endpoint, a self-hosted gateway, ...). The API key secret
 //   is CHAT_API_KEY (OPENROUTER_API_KEY is still accepted as a fallback
 //   so existing installations keep working unchanged).
-const WORKER_VERSION = "v118";
+const WORKER_VERSION = "v119";
 // Bounded debug log (ring buffer in D1): at most 300 rows, each detail
 // truncated to 500 chars, so the table stays under ~200KB forever.
 // Never log chat text, PINs, tokens, or API keys.
@@ -226,6 +226,12 @@ async function dataEpoch(env) {
   const n = parseInt(row?.value, 10);
   return Number.isFinite(n) && n >= 0 ? n : 0;
 }
+// SQL fragment guarding a write on the data epoch captured when the
+// request started: a wipe/clear/import that bumps the epoch while the
+// request was queued or its body was still arriving makes the write a
+// no-op instead of resurrecting deleted data. Bind the epoch last.
+const DATA_EPOCH_GUARD =
+  "COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key='data_epoch'),0) = ?";
 async function bumpDataEpoch(env) {
   await ensureSettingsTable(env);
   await env.DB.prepare(
@@ -387,6 +393,40 @@ function intVar(env, name, fallback) {
 function isSfw(env) {
   return String(env.CONTENT_MODE || "").trim().toLowerCase() !== "nsfw";
 }
+// Pooled media carries an explicit/nsfw marker in its variety JSON
+// (seed-pool.py sets it for -explicit files / manifest flags). In
+// Emotional Support (SFW) mode such items are never delivered,
+// offered on demand, or served by id, even if the pool was seeded
+// while the install was in Secret Lover mode.
+// Marker values arrive from manifests/scripts in many shapes
+// (true, 1, "true", " NSFW ", contentMode vs content_mode): coerce
+// tolerantly so a sloppy marker can never slip explicit media into
+// Emotional Support (SFW) mode.
+function markerTruthy(v) {
+  if (v === true || v === 1) return true;
+  return typeof v === "string"
+    && ["1", "true", "yes", "on", "explicit", "nsfw"].includes(v.trim().toLowerCase());
+}
+function markerRating(v) {
+  return typeof v === "string" ? v.trim().toLowerCase() : "";
+}
+const NSFW_RATINGS = ["nsfw", "explicit", "adult", "18+"];
+function varietyIsNsfw(variety) {
+  if (!variety) return false;
+  let v = variety;
+  if (typeof v === "string") { try { v = JSON.parse(v); } catch { return /explicit|nsfw/i.test(v); } }
+  if (!v || typeof v !== "object") return false;
+  if (markerTruthy(v.explicit) || markerTruthy(v.nsfw)) return true;
+  // Check every rating field independently: rating:"sfw" must not mask
+  // content_mode:"nsfw" (or vice versa).
+  for (const r of [v.rating, v.content_mode, v.contentMode]) {
+    if (NSFW_RATINGS.includes(markerRating(r))) return true;
+  }
+  if (Array.isArray(v.tags) && v.tags.some((x) =>
+    markerTruthy(x) || NSFW_RATINGS.includes(markerRating(x)))) return true;
+  return [v.outfit, v.scene, v.action, v.pose, v.framing, v.expression]
+    .some((x) => typeof x === "string" && /(^|[^a-z])(explicit|nsfw)([^a-z]|$)/i.test(x));
+}
 function boolVar(env, name, fallback = true) {
   const v = String(env[name] ?? "").trim().toLowerCase();
   if (["1", "true", "yes", "on"].includes(v)) return true;
@@ -433,20 +473,31 @@ function cleanRelationship(v){
     energy:clamp100(o.energy,REL_DEFAULT.energy),clinginess:clamp100(o.clinginess,REL_DEFAULT.clinginess),
     updatedAt:Number.isFinite(Number(o.updatedAt))?Number(o.updatedAt):Date.now(),
     lastChatDate:typeof o.lastChatDate==="string"?o.lastChatDate.slice(0,10):"",
-    streak:Math.max(0,Math.min(10000,parseInt(o.streak,10)||0))};
+    streak:Math.max(0,Math.min(10000,parseInt(o.streak,10)||0)),
+    // Auto-created by a status read on a fresh install: an import may
+    // replace it; any real chat / manual edit clears the flag.
+    provisional:o.provisional===true};
 }
-async function saveRelationship(env,state){
+async function saveRelationship(env,state,epoch=null){
   await ensureSettingsTable(env);
-  const clean=cleanRelationship({...state,updatedAt:Date.now()});
-  await env.DB.prepare("INSERT INTO settings (key,value) VALUES ('relationship_state',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
-    .bind(JSON.stringify(clean)).run();
-  return clean;
+  const clean=cleanRelationship({...state,updatedAt:Date.now(),
+    provisional:state?.provisional===true});
+  if(epoch===null){
+    await env.DB.prepare("INSERT INTO settings (key,value) VALUES ('relationship_state',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+      .bind(JSON.stringify(clean)).run();
+    return clean;
+  }
+  const r=await env.DB.prepare(
+    "INSERT INTO settings (key,value) SELECT 'relationship_state',? WHERE "+DATA_EPOCH_GUARD+
+    " ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+    .bind(JSON.stringify(clean),epoch).run();
+  return r.meta?.changes?clean:null; // epoch moved: caller reports 409
 }
-async function getRelationship(env){
+async function getRelationship(env,epoch=null){
   await ensureSettingsTable(env);
   const row=await env.DB.prepare("SELECT value FROM settings WHERE key='relationship_state'").first().catch(()=>null);
   let state; try{state=cleanRelationship(JSON.parse(row?.value||"null"));}catch{state=cleanRelationship(null);}
-  if(!row) return saveRelationship(env,state);
+  if(!row) return (await saveRelationship(env,{...state,provisional:true},epoch))||{...state,provisional:true};
   // Gentle time drift, never punitive: mood settles toward 60, absence
   // raises clinginess a little, energy follows time of day. Intimacy
   // only fades very slowly and never below 40 from absence alone.
@@ -459,7 +510,7 @@ async function getRelationship(env){
     const energyTarget=(hour>=23||hour<6)?35:(hour<9?60:78);
     state.energy=clamp100(toward(state.energy,energyTarget,2.5),70);
     state.intimacy=clamp100(Math.max(40,state.intimacy-.01*hours),70);
-    state=await saveRelationship(env,state);
+    state=(await saveRelationship(env,state,epoch))||state;
   }
   return state;
 }
@@ -485,6 +536,7 @@ async function updateRelationshipAfterChat(env,text,continueMode){
       if(apology){state.mood+=2;state.clinginess-=2;}
     }
     for(const k of Object.keys(REL_DEFAULT)) state[k]=clamp100(state[k],REL_DEFAULT[k]);
+    state.provisional=false;
     return await saveRelationship(env,state);
   }catch{return null;}
 }
@@ -550,12 +602,12 @@ async function getHolidaySettings(env) {
   const saved = await getSettingJson(env, "holiday_settings", null).catch(() => null);
   return saved ? cleanHolidaySettings(saved, fallback) : fallback;
 }
-async function saveHolidaySettings(env, value) {
+async function saveHolidaySettings(env, value, epoch = null) {
   const clean = cleanHolidaySettings(value, await getHolidaySettings(env));
-  await setSettingJson(env, "holiday_settings", {
+  const ok = await setSettingJson(env, "holiday_settings", {
     region: clean.region, profiles: clean.profiles, religiousMode: clean.religiousMode,
-  });
-  return clean;
+  }, epoch);
+  return ok ? clean : null; // epoch moved: caller reports 409
 }
 const isoDate = (y, m, d) => `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 function nthWeekday(year, month, weekday, n) {
@@ -835,14 +887,21 @@ async function getCompanionSettings(env) {
   try { return cleanCompanionSettings(JSON.parse(row.value)); }
   catch { return cleanCompanionSettings(null); }
 }
-async function saveCompanionSettings(env, value) {
+async function saveCompanionSettings(env, value, epoch = null) {
   await ensureSettingsTable(env);
   const clean = cleanCompanionSettings(value);
-  await env.DB.prepare(
-    "INSERT INTO settings (key,value) VALUES ('companion_settings',?) " +
-    "ON CONFLICT(key) DO UPDATE SET value=excluded.value")
-    .bind(JSON.stringify(clean)).run();
-  return clean;
+  if (epoch === null) {
+    await env.DB.prepare(
+      "INSERT INTO settings (key,value) VALUES ('companion_settings',?) " +
+      "ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+      .bind(JSON.stringify(clean)).run();
+    return clean;
+  }
+  const r = await env.DB.prepare(
+    "INSERT INTO settings (key,value) SELECT 'companion_settings',? WHERE " +
+    DATA_EPOCH_GUARD + " ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+    .bind(JSON.stringify(clean), epoch).run();
+  return r.meta?.changes ? clean : null; // epoch moved: caller reports 409
 }
 function companionSettingsPrompt(settings) {
   const selfList = settings.selfNames.map((n) => `「${n}」`).join("、");
@@ -888,11 +947,19 @@ async function getSettingJson(env, key, fallback) {
   if (!row) return fallback;
   try { return JSON.parse(row.value); } catch { return fallback; }
 }
-async function setSettingJson(env, key, value) {
+async function setSettingJson(env, key, value, epoch = null) {
   await ensureSettingsTable(env);
-  await env.DB.prepare(
-    "INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
-    .bind(key, JSON.stringify(value)).run();
+  if (epoch === null) {
+    await env.DB.prepare(
+      "INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+      .bind(key, JSON.stringify(value)).run();
+    return true;
+  }
+  const r = await env.DB.prepare(
+    "INSERT INTO settings (key,value) SELECT ?,? WHERE " + DATA_EPOCH_GUARD +
+    " ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+    .bind(key, JSON.stringify(value), epoch).run();
+  return !!r.meta?.changes;
 }
 function localDateOfDbTime(value) {
   if (!value) return null;
@@ -903,7 +970,7 @@ function localDateOfDbTime(value) {
   }).formatToParts(d).map((p) => [p.type, p.value]));
   return `${parts.year}-${parts.month}-${parts.day}`;
 }
-async function insertAutoAnniversary(env, { title, date, sourceKey, note = "" }) {
+async function insertAutoAnniversary(env, { title, date, sourceKey, note = "" }, epoch = null) {
   if (!title || !/^\d{4}-\d{2}-\d{2}$/.test(date || "")) return null;
   const tombstones = await getSettingJson(env, "auto_anniversary_tombstones", []);
   if (Array.isArray(tombstones) && tombstones.includes(sourceKey)) return null;
@@ -915,9 +982,11 @@ async function insertAutoAnniversary(env, { title, date, sourceKey, note = "" })
   const ins = await env.DB.prepare(
     `INSERT INTO anniversaries
        (title,month,day,year,repeat_yearly,lead_days,note,source,source_key)
-     SELECT ?,?,?,?,?,3,?,'auto',? WHERE (SELECT COUNT(*) FROM anniversaries)<100`)
-    .bind(sanitizeMemoryText(title, 60), month, day, year, 1,
-      sanitizeMemoryText(note, 200), sourceKey).run().catch(() => null);
+     SELECT ?,?,?,?,?,3,?,'auto',? WHERE (SELECT COUNT(*) FROM anniversaries)<100` +
+    (epoch === null ? "" : " AND " + DATA_EPOCH_GUARD))
+    .bind(...[sanitizeMemoryText(title, 60), month, day, year, 1,
+      sanitizeMemoryText(note, 200), sourceKey,
+      ...(epoch === null ? [] : [epoch])]).run().catch(() => null);
   if (!ins?.meta?.changes) return null;
   return { id: ins.meta.last_row_id, title, date, source: "auto", source_key: sourceKey };
 }
@@ -977,39 +1046,57 @@ function explicitAnniversariesFromText(text, today) {
   }
   return out;
 }
-async function analyzeDialogueForAnniversaries(env, texts, date = hktParts().date) {
+async function analyzeDialogueForAnniversaries(env, texts, date = hktParts().date, epoch = null) {
   const added = [];
   try {
     for (const text of texts || []) {
       if (!isSfw(env) && detectFirstSex(text)) {
         const row = await insertAutoAnniversary(env, {
           title: AUTO_ANNIVERSARY_TITLES.firstSex, date, sourceKey: "first-sex",
-        });
+        }, epoch);
         if (row) added.push(row);
       }
       for (const item of explicitAnniversariesFromText(text, date)) {
-        const row = await insertAutoAnniversary(env, item);
+        const row = await insertAutoAnniversary(env, item, epoch);
         if (row) added.push(row);
       }
     }
   } catch { /* anniversary analysis must never break chat */ }
   return added;
 }
-async function ensureAutoAnniversaries(env) {
+async function ensureAutoAnniversaries(env, epoch = null) {
   try {
     await ensureAnniversariesTable(env);
     let firstSeen = await getSettingJson(env, "first_seen_date", null);
+    const earliest = await env.DB.prepare(
+      "SELECT created_at FROM messages ORDER BY created_at ASC, id ASC LIMIT 1")
+      .first().catch(() => null);
     if (!firstSeen || !/^\d{4}-\d{2}-\d{2}$/.test(firstSeen)) {
-      const earliest = await env.DB.prepare(
-        "SELECT created_at FROM messages ORDER BY created_at ASC, id ASC LIMIT 1")
-        .first().catch(() => null);
       firstSeen = localDateOfDbTime(earliest?.created_at) || hktParts().date;
-      await setSettingJson(env, "first_seen_date", firstSeen);
+      await setSettingJson(env, "first_seen_date", firstSeen, epoch);
     }
-    await insertAutoAnniversary(env, {
+    const existingAuto = await env.DB.prepare(
+      "SELECT id, source FROM anniversaries WHERE source_key='first-install' LIMIT 1")
+      .first().catch(() => null);
+    const createdAuto = existingAuto ? null : await insertAutoAnniversary(env, {
       title: AUTO_ANNIVERSARY_TITLES.firstInstall, date: firstSeen,
       sourceKey: "first-install",
-    });
+    }, epoch);
+    // Provisional only when THIS read newly created the auto row on a
+    // still-empty install: an import may then replace it (handleImport).
+    // A row that already existed (imported, edited, or real chat has
+    // begun since) clears any stale flag, so a later import can never
+    // overwrite a settled first-install anniversary.
+    if (createdAuto && !earliest) {
+      await setSettingJson(env, "first_install_provisional", true, epoch);
+    } else if (existingAuto && (earliest || existingAuto.source !== "auto")) {
+      await setSettingJson(env, "first_install_provisional", false, epoch);
+    } else if (!existingAuto && !createdAuto && epoch === null) {
+      // Tombstoned (user deleted it) or quota: nothing provisional.
+      // (With an epoch, a failed create may just mean the epoch moved;
+      // the guarded write below would no-op anyway, so skip it.)
+      await setSettingJson(env, "first_install_provisional", false, epoch);
+    }
     // One-time backfill for existing installations: scan stored dialogue
     // in chronological order for the first intimate scene / explicit
     // anniversary statements. Only dates/titles are stored, never copied
@@ -1021,9 +1108,9 @@ async function ensureAutoAnniversaries(env) {
         "ORDER BY created_at ASC, id ASC LIMIT 10000").all().catch(() => ({ results: [] }));
       for (const row of rows.results || []) {
         const date = localDateOfDbTime(row.created_at) || firstSeen;
-        await analyzeDialogueForAnniversaries(env, [row.text], date);
+        await analyzeDialogueForAnniversaries(env, [row.text], date, epoch);
       }
-      await setSettingJson(env, "auto_anniversary_backfill_v1", true);
+      await setSettingJson(env, "auto_anniversary_backfill_v1", true, epoch);
     }
   } catch { /* calendar must still load if auto-analysis fails */ }
 }
@@ -1036,8 +1123,8 @@ function anniversaryOccurrence(a,today){
   if(!a.repeat_yearly) return a.year?make(a.year):null;
   let occ=make(y); if(dayDiff(today,occ)<0) occ=make(y+1); return occ;
 }
-async function calendarContext(env){
-  await ensureAutoAnniversaries(env);
+async function calendarContext(env,epoch=null){
+  await ensureAutoAnniversaries(env,epoch);
   const today=hktParts().date; const year=Number(today.slice(0,4));
   const rows=await env.DB.prepare(
     "SELECT id,title,month,day,year,repeat_yearly,lead_days,note,source,source_key,created_at " +
@@ -1092,19 +1179,23 @@ function relationshipPrompt(state,cal){
   }
   return s;
 }
-async function handleRelationship(env){
-  const [relationship,cal]=await Promise.all([getRelationship(env),calendarContext(env)]);
+async function handleRelationship(env,epoch=null){
+  const [relationship,cal]=await Promise.all([getRelationship(env,epoch),calendarContext(env,epoch)]);
   return json({relationship,calendar:{today:cal.today,todayEvents:cal.todayEvents,
     upcoming:cal.upcoming,celebrationPending:cal.celebrationPending,
     holidayRegion:cal.holidayRegion,holidayProfiles:cal.holidayProfiles,
     religiousHolidayMode:cal.religiousHolidayMode,holidaySettings:cal.holidaySettings},
     anniversaries:cal.anniversaries});
 }
-async function handleRelationshipUpdate(env,body){
-  if(body?.reset===true) return json({relationship:await saveRelationship(env,{...REL_DEFAULT,lastChatDate:"",streak:0})});
-  const cur=await getRelationship(env); const next={...cur};
+async function handleRelationshipUpdate(env,body,epoch=null){
+  if(body?.reset===true){
+    const saved=await saveRelationship(env,{...REL_DEFAULT,lastChatDate:"",streak:0,provisional:false},epoch);
+    return saved?json({relationship:saved}):err("data changed while saving; reload and retry",409);
+  }
+  const cur=await getRelationship(env,epoch); const next={...cur,provisional:false};
   for(const k of Object.keys(REL_DEFAULT)) if(body&&body[k]!==undefined) next[k]=clamp100(body[k],cur[k]);
-  return json({relationship:await saveRelationship(env,next)});
+  const saved=await saveRelationship(env,next,epoch);
+  return saved?json({relationship:saved}):err("data changed while saving; reload and retry",409);
 }
 function cleanAnniversary(body){
   const title=sanitizeMemoryText(body?.title,60);
@@ -1114,26 +1205,34 @@ function cleanAnniversary(body){
   const lead=Math.max(0,Math.min(30,parseInt(body?.lead_days,10)||0));
   const note=sanitizeMemoryText(body?.note,200);
   const source=["manual","auto"].includes(body?.source)?body.source:"manual";
-  const sourceKey=typeof body?.source_key==="string"&&body.source_key.length<=120
-    ?body.source_key:null;
+  // Trim, and empty/whitespace-only becomes null: "" would otherwise
+  // occupy the unique source_key index and block every later blank.
+  const sourceKeyRaw=typeof body?.source_key==="string"?body.source_key.trim():"";
+  const sourceKey=sourceKeyRaw&&sourceKeyRaw.length<=120?sourceKeyRaw:null;
   const probe=new Date(Date.UTC(year||2024,month-1,day));
   if(!title||!(month>=1&&month<=12)||!(day>=1&&day<=31)
     ||probe.getUTCMonth()!==month-1||probe.getUTCDate()!==day
     ||(year!==null&&!(year>=1900&&year<=2200))||(!repeat&&!year)) return null;
   return {title,month,day,year,repeat_yearly:repeat,lead_days:lead,note,source,source_key:sourceKey};
 }
-async function handleAnniversaryCreate(env,body){
+async function handleAnniversaryCreate(env,body,epoch=null){
   const a=cleanAnniversary(body); if(!a) return err("invalid anniversary");
   await ensureAnniversariesTable(env);
   const ins=await env.DB.prepare(`INSERT INTO anniversaries
       (title,month,day,year,repeat_yearly,lead_days,note,source,source_key)
-    SELECT ?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM anniversaries)<100`)
-    .bind(a.title,a.month,a.day,a.year,a.repeat_yearly,a.lead_days,a.note,a.source,a.source_key).run()
+    SELECT ?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM anniversaries)<100`+
+    (epoch===null?"":" AND "+DATA_EPOCH_GUARD))
+    .bind(...[a.title,a.month,a.day,a.year,a.repeat_yearly,a.lead_days,a.note,a.source,a.source_key,
+      ...(epoch===null?[]:[epoch])]).run()
     .catch(()=>null);
-  if(!ins?.meta?.changes) return err("anniversaries quota reached or duplicate",507);
+  if(!ins?.meta?.changes){
+    if(epoch!==null&&await dataEpoch(env)!==epoch)
+      return err("data changed while saving; reload and retry",409);
+    return err("anniversaries quota reached or duplicate",507);
+  }
   return json({id:ins.meta.last_row_id,...a},201);
 }
-async function handleAnniversaryUpdate(env,id,body){
+async function handleAnniversaryUpdate(env,id,body,epoch=null){
   const a=cleanAnniversary(body); if(!a) return err("invalid anniversary");
   await ensureAnniversariesTable(env);
   const existing=await env.DB.prepare(
@@ -1143,22 +1242,32 @@ async function handleAnniversaryUpdate(env,id,body){
   // recreate/overwrite the user's corrected version.
   const upd=await env.DB.prepare(
     `UPDATE anniversaries SET title=?,month=?,day=?,year=?,repeat_yearly=?,
-       lead_days=?,note=?,source='manual' WHERE id=?`)
-    .bind(a.title,a.month,a.day,a.year,a.repeat_yearly,a.lead_days,a.note,id).run().catch(()=>null);
-  if(!upd?.meta?.changes) return err("anniversary not found",404);
+       lead_days=?,note=?,source='manual' WHERE id=?`+
+    (epoch===null?"":" AND "+DATA_EPOCH_GUARD))
+    .bind(...[a.title,a.month,a.day,a.year,a.repeat_yearly,a.lead_days,a.note,id,
+      ...(epoch===null?[]:[epoch])]).run().catch(()=>null);
+  if(!upd?.meta?.changes){
+    if(epoch!==null&&await dataEpoch(env)!==epoch)
+      return err("data changed while saving; reload and retry",409);
+    return err("anniversary not found",404);
+  }
   return json({id,...a,source:"manual",source_key:existing.source_key||null});
 }
-async function handleAnniversaryDelete(env,id){
+async function handleAnniversaryDelete(env,id,epoch=null){
   await ensureAnniversariesTable(env);
   const existing=await env.DB.prepare(
     "SELECT source_key FROM anniversaries WHERE id=?").bind(id).first().catch(()=>null);
-  await env.DB.prepare("DELETE FROM anniversaries WHERE id=?").bind(id).run();
-  if(existing?.source_key){
+  const del=await env.DB.prepare("DELETE FROM anniversaries WHERE id=?"+
+    (epoch===null?"":" AND "+DATA_EPOCH_GUARD))
+    .bind(...[id,...(epoch===null?[]:[epoch])]).run();
+  if(epoch!==null&&!del.meta?.changes&&await dataEpoch(env)!==epoch)
+    return err("data changed while saving; reload and retry",409);
+  if(existing?.source_key&&del.meta?.changes){
     const tombstones=await getSettingJson(env,"auto_anniversary_tombstones",[]);
     const list=Array.isArray(tombstones)?tombstones:[];
     if(!list.includes(existing.source_key)){
       list.push(existing.source_key);
-      await setSettingJson(env,"auto_anniversary_tombstones",list.slice(-200));
+      await setSettingJson(env,"auto_anniversary_tombstones",list.slice(-200),epoch);
     }
   }
   return json({ok:true});
@@ -1388,7 +1497,7 @@ function normalizeCantonese(input) {
 
 function isTaiwanDialogueEnv(env) {
   const lang = String(env?.DIALOGUE_LANGUAGE || env?.LANG_TAG || "").toLowerCase();
-  return /^(zh-hant-tw|zh-tw|taiwan|台灣|臺灣)/.test(lang)
+  return /^(zh-hant-tw|zh-tw|taiwan|台灣|臺灣|繁體|繁体)/.test(lang)
     || lang.includes("taiwan") || lang.includes("台灣") || lang.includes("臺灣");
 }
 // Taiwan dialogue gets Taiwan normalization (old assistant context and
@@ -1564,13 +1673,23 @@ async function callChatModel(env, model, messages, maxTokens = 500, deadline = D
     }
   }
   if (!res.ok) {
-    const detail = redactSecret(
-      (await readResponseTextLimited(res, 65536).catch(() => "")).slice(0, 300), apiKey);
-    throw new Error(`${provider} ${model} HTTP ${res.status}: ${detail}`);
+    // Never log/throw the provider response body (it can echo prompts,
+    // keys or account details): keep only status + a sanitised error
+    // code/type + model. The key-limit category is preserved as a code
+    // so routing can still surface the US$0-limit guidance.
+    const detail = await readResponseTextLimited(res, 65536).catch(() => "");
+    let code = "";
+    try {
+      const parsed = JSON.parse(detail);
+      code = String(parsed?.error?.code || parsed?.error?.type || parsed?.code || "")
+        .replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 64);
+    } catch { /* non-JSON body: status alone is enough */ }
+    if (/key limit exceeded/i.test(detail)) code = "key_limit_exceeded";
+    throw new Error(`${provider} ${model} HTTP ${res.status}${code ? ` code=${code}` : ""}`);
   }
   let data;
   try { data = JSON.parse(await readResponseTextLimited(res, 262144)); }
-  catch (e) { throw new Error(`provider response unreadable: ${e.message}`); }
+  catch { throw new Error(`provider ${model} response unreadable`); }
   const content = data?.choices?.[0]?.message?.content;
   const text = (typeof content === "string" ? content
     : Array.isArray(content)
@@ -1626,7 +1745,7 @@ function explicitDailyExit(text) {
 
 function isTaiwanDialogue(env) {
   const lang = String(env?.DIALOGUE_LANGUAGE || env?.LANG_TAG || "").toLowerCase();
-  return /^(zh-hant-tw|zh-tw|taiwan|台灣|臺灣)/.test(lang)
+  return /^(zh-hant-tw|zh-tw|taiwan|台灣|臺灣|繁體|繁体)/.test(lang)
     || lang.includes("taiwan") || lang.includes("台灣") || lang.includes("臺灣");
 }
 
@@ -1891,7 +2010,7 @@ async function callWithRouting(env, messages, maxTokens = 500, opts = {}) {
       if (/HTTP 429\b/.test(e.message)) await coolDownModel(env, attempt.model, cooldowns);
       await logDebug(env, "warn", attempt.paid ? "model.paid.error" : "model.free.error",
         `route=${route} model=${attempt.model} ms=${Date.now() - started} error=${e.message}`);
-      if (/Key limit exceeded/i.test(e.message)) {
+      if (/code=key_limit_exceeded/i.test(e.message)) {
         throw new Error("KEY_LIMIT: provider API key limit is US$0");
       }
     }
@@ -1901,8 +2020,8 @@ async function callWithRouting(env, messages, maxTokens = 500, opts = {}) {
 
 // --------------------------------------------------------------- deliveries
 
-async function deliverKind(env, kind, hkt) {
-  const epochAtStart = await dataEpoch(env);
+async function deliverKind(env, kind, hkt, epochAtQueue = null) {
+  const epochAtStart = epochAtQueue ?? await dataEpoch(env);
   const existing = await env.DB.prepare(
     "SELECT id, status FROM deliveries WHERE kind=? AND date_hkt=?",
   ).bind(kind, hkt.date).first();
@@ -1916,7 +2035,8 @@ async function deliverKind(env, kind, hkt) {
   const pooled = await env.DB.prepare(
     "SELECT id, variety FROM media_pool WHERE kind=? AND status='pooled' ORDER BY id ASC LIMIT 20",
   ).bind(kind).all();
-  const candidates = pooled.results || [];
+  const candidates = (pooled.results || [])
+    .filter((c) => !isSfw(env) || !varietyIsNsfw(c.variety));
   let media = candidates[0] || null;
   if (candidates.length > 1) {
     const last = await env.DB.prepare(
@@ -1939,8 +2059,9 @@ async function deliverKind(env, kind, hkt) {
     // Pool empty: record the miss honestly, never fabricate media.
     if (!existing) {
       await env.DB.prepare(
-        "INSERT OR IGNORE INTO deliveries (kind, date_hkt, media_id, status, seen) VALUES (?,?,NULL,'missed',1)",
-      ).bind(kind, hkt.date).run();
+        "INSERT OR IGNORE INTO deliveries (kind, date_hkt, media_id, status, seen) " +
+        "SELECT ?,?,NULL,'missed',1 WHERE " + DATA_EPOCH_GUARD,
+      ).bind(kind, hkt.date, epochAtStart).run();
       await logDebug(env, "warn", "delivery.missed", `kind=${kind} date=${hkt.date} pool=empty`);
     }
     return false;
@@ -1964,8 +2085,8 @@ async function deliverKind(env, kind, hkt) {
   try {
   if (existing) {
     const upd = await env.DB.prepare(
-      "UPDATE deliveries SET media_id=?, status='delivered', seen=0 WHERE id=? AND status='missed'",
-    ).bind(media.id, existing.id).run();
+      "UPDATE deliveries SET media_id=?, status='delivered', seen=0 WHERE id=? AND status='missed' AND " + DATA_EPOCH_GUARD,
+    ).bind(media.id, existing.id, epochAtStart).run();
     if (!upd.meta?.changes) {
       await env.DB.prepare("UPDATE media_pool SET status='pooled', used_at=NULL WHERE id=?")
         .bind(media.id).run().catch(() => {});
@@ -1973,8 +2094,9 @@ async function deliverKind(env, kind, hkt) {
     }
   } else {
     const delivery = await env.DB.prepare(
-      "INSERT OR IGNORE INTO deliveries (kind, date_hkt, media_id, status) VALUES (?,?,?,'delivered')",
-    ).bind(kind, hkt.date, media.id).run();
+      "INSERT OR IGNORE INTO deliveries (kind, date_hkt, media_id, status) " +
+      "SELECT ?,?,?,'delivered' WHERE " + DATA_EPOCH_GUARD,
+    ).bind(kind, hkt.date, media.id, epochAtStart).run();
     if (!delivery.meta?.changes) { // another run won the race; release claim
       await env.DB.prepare("UPDATE media_pool SET status='pooled', used_at=NULL WHERE id=?")
         .bind(media.id).run().catch(() => {});
@@ -2012,17 +2134,17 @@ async function deliverKind(env, kind, hkt) {
   return true;
 }
 
-async function runDeliveries(env, now = new Date()) {
+async function runDeliveries(env, now = new Date(), epochAtQueue = null) {
   const hkt = hktParts(now);
   const due = timeMinutes(hkt.time, 0) >= timeMinutes(env.SELFIE_TIME);
   if (boolVar(env, "DAILY_SELFIE_ENABLED") && due) {
-    await deliverKind(env, "selfie", hkt).catch((e) =>
+    await deliverKind(env, "selfie", hkt, epochAtQueue).catch((e) =>
       logDebug(env, "warn", "delivery.selfie.error", e.message));
   }
   const videoDays = String(env.VIDEO_DAYS !== undefined ? env.VIDEO_DAYS : "3,6")
     .split(",").map((s) => parseInt(s.trim(), 10)).filter(Number.isFinite);
   if (boolVar(env, "WEEKLY_VIDEO_ENABLED") && videoDays.includes(hkt.weekday) && due) {
-    await deliverKind(env, "video", hkt).catch((e) =>
+    await deliverKind(env, "video", hkt, epochAtQueue).catch((e) =>
       logDebug(env, "warn", "delivery.video.error", e.message));
   }
 }
@@ -2237,8 +2359,15 @@ async function finishChatAttempt(env, key, owner, ok) {
   }
 }
 
-async function handleChat(request, env, body, ctx) {
-  const epochAtStart = await dataEpoch(env); // before dedupe/claim/insert
+async function handleChat(request, env, body, ctx, epochAtQueue = null) {
+  // Epoch is captured by the router BEFORE the body read and the
+  // data_lock wait, so a wipe/clear/import that lands while this chat
+  // is queued invalidates it instead of the chat capturing the new
+  // epoch after the lock and reviving deleted data.
+  const epochAtStart = epochAtQueue ?? await dataEpoch(env);
+  if (await dataEpoch(env) !== epochAtStart) {
+    return err("conversation was cleared while sending; send again", 409);
+  }
   const continueMode = body?.continue === true;
   const text = typeof body?.text === "string"
     ? body.text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim().slice(0, 4000) : "";
@@ -2361,6 +2490,7 @@ async function handleChat(request, env, body, ctx) {
       if (!dup) {
         await env.DB.prepare(
           "INSERT INTO facts (text, source) SELECT ?,'auto' WHERE " +
+          "(SELECT COUNT(*) FROM facts) < 500 AND " +
           "COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key='data_epoch'),0) = ?",
         ).bind(fact, epochAtStart).run();
       }
@@ -2370,12 +2500,12 @@ async function handleChat(request, env, body, ctx) {
   let anniversariesAdded = [];
   if (await dataEpoch(env) === epochAtStart) {
     anniversariesAdded = await analyzeDialogueForAnniversaries(
-      env, continueMode ? [replyText] : [text, replyText]);
+      env, continueMode ? [replyText] : [text, replyText], hktParts().date, epochAtStart);
     if (anniversary && anniversary.date <= hktParts().date) {
       const row = await insertAutoAnniversary(env, {
         title: anniversary.title, date: anniversary.date,
         sourceKey: `explicit:${anniversary.title.toLowerCase()}:${anniversary.date}`,
-      }).catch(() => null);
+      }, epochAtStart).catch(() => null);
       if (row) anniversariesAdded.push(row);
     }
   }
@@ -2403,8 +2533,8 @@ async function handleChat(request, env, body, ctx) {
     }
     return false;
   };
-  const wantsVideo = wantsKind(/(自拍片|傳片|拍片|\bvideos?\b)/i);
-  const wantsSelfie = wantsKind(/(自拍|傳相|影相|\bselfies?\b|\bphotos?\b)/i);
+  const wantsVideo = wantsKind(/(自拍影片|自拍片|傳影片|傳片|拍影片|拍片|\bvideos?\b)/i);
+  const wantsSelfie = wantsKind(/(自拍|傳照片|傳相|拍照|影相|\bselfies?\b|\bphotos?\b)/i);
   const kind = wantsVideo ? "video" : wantsSelfie ? "selfie" : null;
   if (kind) {
    try {
@@ -2412,7 +2542,8 @@ async function handleChat(request, env, body, ctx) {
     const pooled = await env.DB.prepare(
       "SELECT id, variety FROM media_pool WHERE kind=? AND status='pooled' ORDER BY id ASC LIMIT 20",
     ).bind(kind).all();
-    const candidates = pooled.results || [];
+    const candidates = (pooled.results || [])
+      .filter((c) => !isSfw(env) || !varietyIsNsfw(c.variety));
     let media = null;
     if (candidates.length > reserve) {
       for (const cand of candidates.slice(0, candidates.length - reserve)) {
@@ -2472,8 +2603,8 @@ async function handleChat(request, env, body, ctx) {
 
 // ------------------------------------------------------------------- routes
 
-async function handleHistory(request, env) {
-  await runDeliveries(env).catch(() => {});
+async function handleHistory(request, env, epoch = null) {
+  await runDeliveries(env, new Date(), epoch).catch(() => {});
   const url = new URL(request.url);
   const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit"), 10) || 50, 1), 200);
   const rows = await env.DB.prepare(
@@ -2519,7 +2650,7 @@ async function handleHistory(request, env) {
   });
 }
 
-async function handleStatus(env) {
+async function handleStatus(env, epoch = null) {
   const hkt = hktParts();
   const [pool, todaySelfie, counts] = await Promise.all([
     env.DB.prepare(
@@ -2566,8 +2697,8 @@ async function handleStatus(env) {
               (SELECT COUNT(*) FROM summaries) AS summaries,
               (SELECT COUNT(*) FROM assets) AS assets`,
     ).first().catch(() => null),
-    relationship: await getRelationship(env).catch(()=>null),
-    calendar: await calendarContext(env).then(c=>({today:c.today,todayEvents:c.todayEvents,upcoming:c.upcoming,celebrationPending:c.celebrationPending})).catch(()=>null),
+    relationship: await getRelationship(env, epoch).catch(()=>null),
+    calendar: await calendarContext(env, epoch).then(c=>({today:c.today,todayEvents:c.todayEvents,upcoming:c.upcoming,celebrationPending:c.celebrationPending})).catch(()=>null),
     chatProvider: chatProvider(env).provider,
     chatBaseUrl: chatProvider(env).baseUrl,
     freeModel: modelList(env, ["PRIMARY_MODELS", "FREE_MODELS", "FREE_MODEL"],
@@ -2616,10 +2747,11 @@ async function handleMediaGet(request, env, id) {
   // pooled (undelivered) items cannot be enumerated by id, and after
   // /clear or wipe the reference is gone so the bytes are unreachable.
   const row = await env.DB.prepare(
-    "SELECT mp.data, mp.content_type FROM media_pool mp WHERE mp.id=? " +
+    "SELECT mp.data, mp.content_type, mp.variety FROM media_pool mp WHERE mp.id=? " +
     "AND EXISTS (SELECT 1 FROM messages m WHERE m.media_id = mp.id)",
   ).bind(id).first();
   if (!row || !row.data) return err("media not found", 404);
+  if (isSfw(env) && varietyIsNsfw(row.variety)) return err("media not found", 404);
   const bytes = typeof row.data === "string"
     ? Uint8Array.from(atob(row.data), (c) => c.charCodeAt(0))
     : row.data instanceof ArrayBuffer ? new Uint8Array(row.data) : new Uint8Array(row.data);
@@ -2636,7 +2768,7 @@ function bytesToBase64(buffer) {
   return btoa(binary);
 }
 
-async function handleMediaUpload(request, env) {
+async function handleMediaUpload(request, env, sessionRequired = false) {
   const declared = Number(request.headers.get("content-length") || 0);
   if (!declared || declared > 800000) return err("media too large, compress below 700KB first", 413);
   const form = await request.formData().catch(() => null);
@@ -2659,10 +2791,41 @@ async function handleMediaUpload(request, env) {
       for (const k of ["outfit", "scene", "pose", "action", "framing", "expression"]) {
         if (typeof parsed[k] === "string") clean[k] = parsed[k].slice(0, 60);
       }
+      // Normalize markers on the way in: truthy spellings ("true", 1)
+      // become booleans, ratings are trimmed/lowercased, and the
+      // contentMode alias is folded into content_mode, so the stored
+      // variety is canonical for every later SFW check.
+      if (markerTruthy(parsed.explicit)) clean.explicit = true;
+      if (markerTruthy(parsed.nsfw)) clean.nsfw = true;
+      const rating = markerRating(parsed.rating).slice(0, 20);
+      if (rating) clean.rating = rating;
+      const contentMode = markerRating(
+        parsed.content_mode ?? parsed.contentMode).slice(0, 20);
+      if (contentMode) clean.content_mode = contentMode;
+      if (NSFW_RATINGS.includes(rating) || NSFW_RATINGS.includes(contentMode)) {
+        clean.explicit = true;
+      }
+      if (Array.isArray(parsed.tags)) {
+        const tags = parsed.tags.filter((x) => typeof x === "string")
+          .map((x) => x.trim().toLowerCase().slice(0, 30)).filter(Boolean).slice(0, 12);
+        if (tags.length) clean.tags = tags;
+        if (tags.some((x) => markerTruthy(x) || NSFW_RATINGS.includes(x))) {
+          clean.explicit = true;
+        }
+      }
       variety = JSON.stringify(clean);
     } catch { return err("variety must be a JSON object"); }
   }
+  if (isSfw(env) && varietyIsNsfw(variety)) {
+    return err("explicit media cannot be pooled in Emotional Support (SFW) mode", 403);
+  }
   const bytes = await file.arrayBuffer();
+  // Slow-body guard: a logout/wipe during the multipart upload revokes
+  // the session; re-validate before anything is pooled. (Upload-token
+  // callers pass sessionRequired=false.)
+  if (sessionRequired && !(await hasSession(request, env))) {
+    return err("unauthorized", 401);
+  }
   if (bytes.byteLength > 700000) return err("media too large, compress below 700KB first", 413);
   // Never trust the declared type: sniff magic bytes and store only an
   // allowlisted image/video type, so an upload can never become stored
@@ -2708,15 +2871,18 @@ async function handleMediaUpload(request, env) {
 }
 
 const EXPORT_MAX_BYTES = 20000000; // safely below the 32MB import cap
-async function handleExport(env) {
+async function handleExport(env, epoch = null) {
   const totalRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first().catch(() => null);
-  const [messages, facts, summaries] = await Promise.all([
+  const [messages, facts, factsTotal, summaries] = await Promise.all([
     env.DB.prepare("SELECT id, role, text, media_id, delivery_id, emotion, client_id, created_at FROM messages ORDER BY created_at DESC, id DESC LIMIT 20000").all(),
-    env.DB.prepare("SELECT id, text, source, created_at FROM facts ORDER BY created_at ASC, id ASC").all(),
+    // Latest 500 facts only: an export must always be re-importable,
+    // even if auto-extraction once pushed the table past the cap.
+    env.DB.prepare("SELECT id, text, source, created_at FROM facts ORDER BY created_at DESC, id DESC LIMIT 500").all(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM facts").first().catch(() => null),
     env.DB.prepare("SELECT id, text, up_to_message_id, created_at FROM summaries ORDER BY created_at ASC, id ASC").all(),
   ]);
-  const relationship = await getRelationship(env).catch(()=>null);
-  const cal = await calendarContext(env).catch(()=>null);
+  const relationship = await getRelationship(env, epoch).catch(()=>null);
+  const cal = await calendarContext(env, epoch).catch(()=>null);
   const anniversaries = cal?.anniversaries || [];
   const companionSettings = await getCompanionSettings(env).catch(()=>null);
   const holiday = cal ? { region: cal.holidayRegion, profiles: cal.holidayProfiles,
@@ -2735,7 +2901,9 @@ async function handleExport(env) {
     if (approxBytes > EXPORT_MAX_BYTES && kept.length) break;
     kept.push(m);
   }
-  const truncated = (totalRow?.n ?? 0) > kept.length;
+  const factsKept = (facts.results || []).reverse();
+  const factsTruncatedExport = (factsTotal?.n ?? factsKept.length) > factsKept.length;
+  const truncated = (totalRow?.n ?? 0) > kept.length || factsTruncatedExport;
   return new Response(JSON.stringify({
     exported_at: new Date().toISOString(),
     messages_total: totalRow?.n ?? kept.length,
@@ -2743,7 +2911,10 @@ async function handleExport(env) {
     messages_truncated: truncated,
     media_included: false,
     messages: kept.reverse(),
-    facts: facts.results || [],
+    facts: factsKept,
+    facts_total: factsTotal?.n ?? factsKept.length,
+    facts_exported: factsKept.length,
+    facts_truncated: factsTruncatedExport,
     summaries: summaries.results || [],
     relationship, anniversaries, companionSettings, holiday, autoAnniversaryTombstones,
   }), {
@@ -2773,13 +2944,18 @@ async function handleImport(env, body) {
     }
   }
   const inMessages = body.messages || [];
-  const inFacts = body.facts || [];
+  // Facts over the 500 cap: keep the latest 500 (file order is
+  // chronological) and report the truncation instead of rejecting
+  // the whole import; our own exports are capped the same way.
+  const inFactsAll = body.facts || [];
+  const inFacts = inFactsAll.slice(-500);
+  const factsOverCap = inFactsAll.length - inFacts.length;
   const inSummaries = body.summaries || [];
   const inAnniversaries = body.anniversaries || [];
   if (!inMessages.length && !inFacts.length && !inSummaries.length && !inAnniversaries.length && !body.relationship && !body.companionSettings && !body.holiday) {
     return err("invalid import file: no records found");
   }
-  if (inMessages.length > 20000 || inFacts.length > 500 || inSummaries.length > 100 || inAnniversaries.length > 100) {
+  if (inMessages.length > 20000 || inFactsAll.length > 10000 || inSummaries.length > 100 || inAnniversaries.length > 100) {
     return err("import file too large", 413);
   }
   // Dates: invalid or far-future timestamps are clamped to now and
@@ -2808,6 +2984,14 @@ async function handleImport(env, body) {
     if (d.getTime() > nowMs + 86400000 || d.getTime() < Date.UTC(2000, 0, 1)) return fallback();
     return d.toISOString().slice(0, 19).replace("T", " ");
   };
+  // Fresh-install state captured before any insert: status/calendar
+  // reads auto-create a provisional relationship + first-install
+  // anniversary; those untouched defaults must not block this import.
+  const preExistingMessages = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM messages").first().catch(() => null);
+  const freshInstall = (preExistingMessages?.n || 0) === 0;
+  const firstInstallProvisional = freshInstall
+    && await getSettingJson(env, "first_install_provisional", false).catch(() => false);
   await bumpDataEpoch(env); // in-flight chat/summary must not interleave
   const epochAtStart = await dataEpoch(env);
   // Every insert is epoch-guarded: a /clear or wipe during the import
@@ -2879,7 +3063,7 @@ async function handleImport(env, body) {
   const factKey = (s) => sanitizeMemoryText(s, 500).toLowerCase();
   const factKeys = new Set((existingFacts.results || []).map((f) => factKey(f.text)));
   let factCount = (existingFacts.results || []).length;
-  let importedFacts = 0; let skippedFacts = 0; let factsTruncated = 0;
+  let importedFacts = 0; let skippedFacts = factsOverCap; let factsTruncated = factsOverCap;
   const factInserts = [];
   for (const f of inFacts) {
     const raw = (f && typeof f.text === "string")
@@ -2888,15 +3072,20 @@ async function handleImport(env, body) {
     if (raw.length > 500) factsTruncated++;
     if (!text || factKeys.has(factKey(text)) || factCount >= 500) { skippedFacts++; continue; }
     factKeys.add(factKey(text)); factCount++;
+    // SQL cap guard as well as the snapshot count: a concurrent facts
+    // write between snapshot and batch cannot push past 500.
     factInserts.push(env.DB.prepare(
-      `INSERT INTO facts (text, source, created_at) SELECT ?,?,? WHERE ${epochGuard}`,
+      `INSERT INTO facts (text, source, created_at) SELECT ?,?,? WHERE ${epochGuard}` +
+      " AND (SELECT COUNT(*) FROM facts) < 500",
     ).bind(text, f.source === "auto" ? "auto" : "manual",
       cleanDate(f.created_at), epochAtStart));
   }
   for (let i = 0; i < factInserts.length; i += 100) {
     if (await dataEpoch(env) !== epochAtStart) return partial();
     const results = await env.DB.batch(factInserts.slice(i, i + 100));
-    importedFacts += results.filter((r) => r.meta?.changes).length;
+    const changed = results.filter((r) => r.meta?.changes).length;
+    importedFacts += changed;
+    skippedFacts += results.length - changed; // cap/epoch no-ops count too
   }
   let importedSummaries = 0; let skippedSummaries = 0;
   const summaryCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM summaries").first();
@@ -2920,39 +3109,123 @@ async function handleImport(env, body) {
     }
   } else skippedSummaries = inSummaries.length;
   let importedAnniversaries = 0, skippedAnniversaries = 0, importedRelationship = false;
+  // Every tail write is epoch-guarded (SQL WHERE or a check immediately
+  // before the write) so a clear/wipe racing the import cannot be
+  // undone by settings written after the deletion.
+  const epochOk = async () => await dataEpoch(env) === epochAtStart;
+  const guardedSetting = async (key, value) => {
+    if (!await epochOk()) return false;
+    const r = await env.DB.prepare(
+      "INSERT INTO settings (key,value) SELECT ?,? WHERE " + epochGuard +
+      " ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+      .bind(key, JSON.stringify(value), epochAtStart).run();
+    return !!r.meta?.changes;
+  };
   try {
     await ensureAnniversariesTable(env);
-    const existingA = await env.DB.prepare("SELECT title,month,day,year,repeat_yearly,source_key FROM anniversaries").all();
+    const existingA = await env.DB.prepare("SELECT id,title,month,day,year,repeat_yearly,source,source_key FROM anniversaries").all();
     const aKeys = new Set((existingA.results||[]).map(a=>[a.title,a.month,a.day,a.year||"",a.repeat_yearly].join("\u0000")));
     const aSourceKeys = new Set((existingA.results||[]).map(a=>a.source_key).filter(Boolean));
     let aCount = (existingA.results||[]).length;
     for (const raw of inAnniversaries) {
-      const a = cleanAnniversary(raw);
-      const key = a && [a.title,a.month,a.day,a.year||"",a.repeat_yearly].join("\u0000");
-      if (!a || aKeys.has(key) || (a.source_key && aSourceKeys.has(a.source_key)) || aCount >= 100) { skippedAnniversaries++; continue; }
-      const ins = await env.DB.prepare(`INSERT INTO anniversaries (title,month,day,year,repeat_yearly,lead_days,note,source,source_key)
-        SELECT ?,?,?,?,?,?,?,?,? WHERE ${epochGuard}`).bind(a.title,a.month,a.day,a.year,a.repeat_yearly,a.lead_days,a.note,a.source,a.source_key,epochAtStart).run();
-      if (ins.meta?.changes) { importedAnniversaries++; aCount++; aKeys.add(key); } else skippedAnniversaries++;
+      try {
+        const a = cleanAnniversary(raw);
+        const key = a && [a.title,a.month,a.day,a.year||"",a.repeat_yearly].join("\u0000");
+        // Fresh install: replace the provisional auto first-install row
+        // with the imported one instead of deduping against it.
+        if (a && a.source_key === "first-install" && firstInstallProvisional
+            && aSourceKeys.has("first-install")) {
+          const cur = (existingA.results || []).find((x) => x.source_key === "first-install");
+          if (cur && cur.source === "auto" && await epochOk()) {
+            const upd = await env.DB.prepare(
+              "UPDATE anniversaries SET title=?,month=?,day=?,year=?,repeat_yearly=?,lead_days=?,note=?,source=? WHERE id=? AND " +
+              epochGuard.replace("COALESCE", "COALESCE"))
+              .bind(a.title, a.month, a.day, a.year, a.repeat_yearly, a.lead_days,
+                a.note, a.source, cur.id, epochAtStart).run();
+            if (upd.meta?.changes) {
+              importedAnniversaries++; aKeys.add(key);
+              const seen = a.year ? `${a.year}-${String(a.month).padStart(2, "0")}-${String(a.day).padStart(2, "0")}` : null;
+              if (seen) await guardedSetting("first_seen_date", seen);
+              await guardedSetting("first_install_provisional", false);
+              continue;
+            }
+          }
+        }
+        if (!a || aKeys.has(key) || (a.source_key && aSourceKeys.has(a.source_key)) || aCount >= 100) { skippedAnniversaries++; continue; }
+        const ins = await env.DB.prepare(`INSERT INTO anniversaries (title,month,day,year,repeat_yearly,lead_days,note,source,source_key)
+          SELECT ?,?,?,?,?,?,?,?,? WHERE ${epochGuard} AND (SELECT COUNT(*) FROM anniversaries) < 100`).bind(a.title,a.month,a.day,a.year,a.repeat_yearly,a.lead_days,a.note,a.source,a.source_key,epochAtStart).run();
+        if (ins.meta?.changes) {
+          importedAnniversaries++; aCount++; aKeys.add(key);
+          if (a.source_key === "first-install") {
+            // Imported first-install row is settled, never provisional.
+            const seen = a.year ? `${a.year}-${String(a.month).padStart(2, "0")}-${String(a.day).padStart(2, "0")}` : null;
+            if (seen) await guardedSetting("first_seen_date", seen);
+            await guardedSetting("first_install_provisional", false);
+          }
+          // Duplicate source_key later in the same file must dedupe,
+          // not throw on the unique index and abort the settings tail.
+          if (a.source_key) aSourceKeys.add(a.source_key);
+        } else skippedAnniversaries++;
+      } catch { skippedAnniversaries++; }
     }
+  } catch { skippedAnniversaries += Math.max(0, inAnniversaries.length - importedAnniversaries - skippedAnniversaries); }
+  // Settings tail: each item isolated so one failure cannot abort the rest.
+  try {
     if (Array.isArray(body.autoAnniversaryTombstones)) {
       const cur = await getSettingJson(env, "auto_anniversary_tombstones", []);
       const merged = [...new Set([...(Array.isArray(cur)?cur:[]),
-        ...body.autoAnniversaryTombstones.filter(x=>typeof x==="string"&&x.length<=120)])].slice(-200);
-      await setSettingJson(env, "auto_anniversary_tombstones", merged);
+        ...body.autoAnniversaryTombstones
+          .filter(x=>typeof x==="string"&&x.trim()&&x.trim().length<=120)
+          .map(x=>x.trim())])].slice(-200);
+      await guardedSetting("auto_anniversary_tombstones", merged);
+      // Source deleted its first-install anniversary: drop the fresh
+      // provisional copy too instead of resurrecting it.
+      if (firstInstallProvisional && merged.includes("first-install")
+          && !inAnniversaries.some((a) => a?.source_key === "first-install")
+          && await epochOk()) {
+        await env.DB.prepare(
+          "DELETE FROM anniversaries WHERE source_key='first-install' AND source='auto' AND " + epochGuard)
+          .bind(epochAtStart).run().catch(() => {});
+        await guardedSetting("first_install_provisional", false);
+      }
     }
+  } catch { /* tombstones are best-effort */ }
+  try {
     if (body.companionSettings && typeof body.companionSettings === "object" && !Array.isArray(body.companionSettings)) {
       const existingCs = await env.DB.prepare("SELECT value FROM settings WHERE key='companion_settings'").first();
-      if (!existingCs) await saveCompanionSettings(env, body.companionSettings);
+      if (!existingCs && await epochOk()) {
+        await guardedSetting("companion_settings", cleanCompanionSettings(body.companionSettings));
+      }
     }
+  } catch { /* keep existing settings */ }
+  try {
     if (body.holiday && typeof body.holiday === "object" && !Array.isArray(body.holiday)) {
       const existingHoliday = await getSettingJson(env, "holiday_settings", null);
-      if (!existingHoliday) await saveHolidaySettings(env, body.holiday);
+      if (!existingHoliday && await epochOk()) {
+        const clean = cleanHolidaySettings(body.holiday, await getHolidaySettings(env));
+        await guardedSetting("holiday_settings",
+          { region: clean.region, profiles: clean.profiles, religiousMode: clean.religiousMode });
+      }
     }
+  } catch { /* keep existing settings */ }
+  try {
     if (body.relationship && typeof body.relationship === "object" && !Array.isArray(body.relationship)) {
       const existingRel = await env.DB.prepare("SELECT value FROM settings WHERE key='relationship_state'").first();
-      if (!existingRel) { await saveRelationship(env, cleanRelationship(body.relationship)); importedRelationship = true; }
+      let untouched = !existingRel;
+      if (existingRel) {
+        try {
+          const cur = cleanRelationship(JSON.parse(existingRel.value));
+          untouched = cur.provisional || (freshInstall && !cur.lastChatDate && !cur.streak
+            && Object.keys(REL_DEFAULT).every((k) => cur[k] === REL_DEFAULT[k]));
+        } catch { untouched = freshInstall; }
+      }
+      if (untouched && await epochOk()) {
+        const clean = cleanRelationship({ ...body.relationship, provisional: false });
+        importedRelationship = await guardedSetting("relationship_state", clean);
+      }
     }
-  } catch { skippedAnniversaries += Math.max(0, inAnniversaries.length - importedAnniversaries - skippedAnniversaries); }
+  } catch { /* keep existing relationship */ }
+  if (!await epochOk()) return partial();
   await logDebug(env, "info", "data.import",
     `messages=${importedMessages}/${inMessages.length} facts=${importedFacts}/${inFacts.length} summaries=${importedSummaries}/${inSummaries.length}`);
   return json({
@@ -2963,7 +3236,7 @@ async function handleImport(env, body) {
     warnings: [
       ...(skippedSummaries ? ["summaries skipped: existing summary kept"] : []),
       ...(mediaReferencesDropped ? ["media files are not in the export; media references were dropped"] : []),
-      ...(factsTruncated ? ["some facts were truncated to 500 characters"] : []),
+      ...(factsTruncated ? ["some facts were truncated (500-char limit / latest-500 cap)"] : []),
       ...(datesAdjusted ? ["some invalid/future dates were set to the import time"] : []),
     ],
   });
@@ -3003,7 +3276,10 @@ async function handleWipe(request, env, body) {
     env.DB.prepare("DELETE FROM summaries"),
     env.DB.prepare("DELETE FROM anniversaries"),
     env.DB.prepare("DELETE FROM usage"),
-    env.DB.prepare("DELETE FROM settings WHERE key NOT IN ('session_epoch', 'data_epoch')"),
+    // Lock rows survive too: deleting data_lock/summary_lock mid-wipe
+    // would let a queued chat/summary acquire the lock and write into
+    // the half-wiped database (and our own release would be a no-op).
+    env.DB.prepare("DELETE FROM settings WHERE key NOT IN ('session_epoch', 'data_epoch', 'data_lock', 'summary_lock')"),
     // "Delete all data" must not leave the private sex-mode clips (or
     // obsolete test/Live2D payloads) behind in the assets table. The
     // PWA shell and outfit images stay so the app remains usable.
@@ -3110,6 +3386,9 @@ async function handleApi(request, env, url, ctx) {
     if (!hasJsonContentType(request)) return err("json required", 415);
     const parsed = await readJsonLimited(request, 2048);
     if (parsed.error) return err(parsed.error, parsed.status);
+    if (!tokenOk && !(await hasSession(request, env))) {
+      return err("unauthorized", 401); // revoked while body was arriving
+    }
     const assetPath = typeof parsed.value?.path === "string" ? parsed.value.path : "";
     if (!/^\/assets\/[a-z0-9/_.-]+\.(webp|png|jpg|mp4)$/.test(assetPath)
       || assetPath.includes("..") || !assetPath.includes(".tmp-")) {
@@ -3127,7 +3406,7 @@ async function handleApi(request, env, url, ctx) {
     if (tokenOk) return handleMediaUpload(request, env);
     if (await hasSession(request, env)) {
       if (isCrossSiteRequest(request, url)) return err("forbidden", 403);
-      return handleMediaUpload(request, env);
+      return handleMediaUpload(request, env, true);
     }
     return err("unauthorized", 401);
   }
@@ -3234,6 +3513,11 @@ async function handleApi(request, env, url, ctx) {
   // CSRF: the session cookie is SameSite=Lax, and state-changing or
   // sensitive reads additionally reject cross-site browser requests.
   if (isCrossSiteRequest(request, url)) return err("forbidden", 403);
+  // Capture the data epoch BEFORE the (possibly slow) body read and any
+  // data_lock queueing: writes below are epoch-guarded on it, and the
+  // session is re-validated after the body arrives, so a logout/wipe/
+  // clear landing in between cannot be undone by this request.
+  const epochAtRequest = await dataEpoch(env).catch(() => null);
   let jsonBody = null;
   if (method !== "GET" && method !== "DELETE") {
     if (!hasJsonContentType(request)) return err("json required", 415);
@@ -3242,6 +3526,9 @@ async function handleApi(request, env, url, ctx) {
     if (parsed.error) return err(parsed.error, parsed.status);
     jsonBody = parsed.value;
   }
+  if (method !== "GET" && !(await hasSession(request, env))) {
+    return err("unauthorized", 401);
+  }
 
   if (path === "/api/logout" && method === "POST") {
     await bumpSessionEpoch(env); // revoke copied cookies too, all devices
@@ -3249,16 +3536,20 @@ async function handleApi(request, env, url, ctx) {
       "set-cookie": `${SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`,
     });
   }
-  if (path === "/api/history" && method === "GET") return handleHistory(request, env);
+  if (path === "/api/history" && method === "GET") return handleHistory(request, env, epochAtRequest);
   if (path === "/api/chat" && method === "POST") {
     // Serialize chat across devices: a second chat waits for the first
     // reply instead of building its prompt from a half-finished turn.
     const lockOwner = await acquireSettingsLock(env, "data_lock", 300, 120000);
     if (!lockOwner) return err("another message is still being answered, retry shortly", 409);
-    try { return await handleChat(request, env, jsonBody, ctx); }
+    try {
+      // Queued behind another chat: logout/wipe may have revoked us.
+      if (!(await hasSession(request, env))) return err("unauthorized", 401);
+      return await handleChat(request, env, jsonBody, ctx, epochAtRequest);
+    }
     finally { await releaseSettingsLock(env, "data_lock", lockOwner); }
   }
-  if (path === "/api/status" && method === "GET") return handleStatus(env);
+  if (path === "/api/status" && method === "GET") return handleStatus(env, epochAtRequest);
   if (path === "/api/debug-log" && method === "GET") return handleDebugLog(request, env);
   if (path === "/api/seen" && method === "POST") {
     if (!jsonBody || typeof jsonBody !== "object" || Array.isArray(jsonBody)
@@ -3269,33 +3560,59 @@ async function handleApi(request, env, url, ctx) {
     if (ids.length) {
       await env.DB.prepare(
         `UPDATE deliveries SET seen=1 WHERE id IN
-           (SELECT delivery_id FROM messages WHERE id IN (${ids.map(() => "?").join(",")}))`,
-      ).bind(...ids).run();
+           (SELECT delivery_id FROM messages WHERE id IN (${ids.map(() => "?").join(",")}))
+           AND ${DATA_EPOCH_GUARD}`,
+      ).bind(...ids, epochAtRequest).run();
     }
     return json({ ok: true });
   }
-  if (path === "/api/export" && method === "GET") return handleExport(env);
+  if (path === "/api/export" && method === "GET") return handleExport(env, epochAtRequest);
   if (path === "/api/import" && method === "POST") {
     // One import at a time, and never concurrent with a chat: duplicate
     // imports racing each other would defeat the dedupe snapshot.
     const lockOwner = await acquireSettingsLock(env, "data_lock", 600, 0);
     if (!lockOwner) return err("another import or chat is in progress, retry shortly", 409);
-    try { return await handleImport(env, jsonBody); }
+    try {
+      if (!(await hasSession(request, env))) return err("unauthorized", 401);
+      if (epochAtRequest !== null && await dataEpoch(env) !== epochAtRequest) {
+        return err("data changed while importing; reload and retry", 409);
+      }
+      return await handleImport(env, jsonBody);
+    }
     finally { await releaseSettingsLock(env, "data_lock", lockOwner); }
   }
-  if (path === "/api/clear-chat" && method === "POST") return handleClearChat(env);
-  if (path === "/api/wipe" && method === "POST") return handleWipe(request, env, jsonBody);
+  if (path === "/api/clear-chat" && method === "POST") {
+    // Same lock as chat/import: a clear must not interleave with an
+    // import's tail writes and resurrect cleared settings afterwards.
+    const lockOwner = await acquireSettingsLock(env, "data_lock", 300, 120000);
+    if (!lockOwner) return err("another operation is in progress, retry shortly", 409);
+    try {
+      if (!(await hasSession(request, env))) return err("unauthorized", 401);
+      return await handleClearChat(env);
+    }
+    finally { await releaseSettingsLock(env, "data_lock", lockOwner); }
+  }
+  if (path === "/api/wipe" && method === "POST") {
+    const lockOwner = await acquireSettingsLock(env, "data_lock", 300, 120000);
+    if (!lockOwner) return err("another operation is in progress, retry shortly", 409);
+    try {
+      if (!(await hasSession(request, env))) return err("unauthorized", 401);
+      return await handleWipe(request, env, jsonBody);
+    }
+    finally { await releaseSettingsLock(env, "data_lock", lockOwner); }
+  }
 
-  if (path === "/api/relationship" && method === "GET") return handleRelationship(env);
-  if (path === "/api/relationship" && method === "POST") return handleRelationshipUpdate(env, jsonBody);
+  if (path === "/api/relationship" && method === "GET") return handleRelationship(env, epochAtRequest);
+  if (path === "/api/relationship" && method === "POST") return handleRelationshipUpdate(env, jsonBody, epochAtRequest);
   if (path === "/api/holiday-settings" && method === "GET") {
     const hs = await getHolidaySettings(env);
     return json({ settings: { region: hs.region, profiles: hs.profiles,
       religiousMode: hs.religiousMode } });
   }
   if (path === "/api/holiday-settings" && method === "POST") {
-    const hs = await saveHolidaySettings(env, jsonBody?.settings || jsonBody);
-    const cal = await calendarContext(env);
+    const hs = await saveHolidaySettings(env, jsonBody?.settings || jsonBody, epochAtRequest);
+    if (!hs) return err("data changed while saving; reload and retry", 409);
+    const cal = await calendarContext(env, epochAtRequest);
     return json({ settings: { region: hs.region, profiles: hs.profiles,
       religiousMode: hs.religiousMode },
       calendar: { today: cal.today, todayEvents: cal.todayEvents,
@@ -3308,28 +3625,29 @@ async function handleApi(request, env, url, ctx) {
     return json({ settings: await getCompanionSettings(env) });
   }
   if (path === "/api/companion-settings" && method === "POST") {
-    return json({ settings: await saveCompanionSettings(env, jsonBody?.settings || jsonBody) });
+    const saved = await saveCompanionSettings(env, jsonBody?.settings || jsonBody, epochAtRequest);
+    if (!saved) return err("data changed while saving; reload and retry", 409);
+    return json({ settings: saved });
   }
   if (path === "/api/anniversaries" && method === "GET") {
-    const cal = await calendarContext(env);
+    const cal = await calendarContext(env, epochAtRequest);
     return json({ anniversaries: cal.anniversaries, calendar: {
       today: cal.today, todayEvents: cal.todayEvents, upcoming: cal.upcoming,
       holidayRegion: cal.holidayRegion, holidayProfiles: cal.holidayProfiles,
       religiousHolidayMode: cal.religiousHolidayMode,
       holidaySettings: cal.holidaySettings } });
   }
-  if (path === "/api/anniversaries" && method === "POST") return handleAnniversaryCreate(env, jsonBody);
+  if (path === "/api/anniversaries" && method === "POST") return handleAnniversaryCreate(env, jsonBody, epochAtRequest);
   const anniversaryItem = path.match(/^\/api\/anniversaries\/(\d+)$/);
   if (anniversaryItem && (method === "PUT" || method === "PATCH")) {
-    return handleAnniversaryUpdate(env, Number(anniversaryItem[1]), jsonBody);
+    return handleAnniversaryUpdate(env, Number(anniversaryItem[1]), jsonBody, epochAtRequest);
   }
   if (anniversaryItem && method === "DELETE") {
-    return handleAnniversaryDelete(env, Number(anniversaryItem[1]));
+    return handleAnniversaryDelete(env, Number(anniversaryItem[1]), epochAtRequest);
   }
   if (path === "/api/calendar/celebrated" && method === "POST") {
-    await ensureSettingsTable(env);
-    await env.DB.prepare("INSERT INTO settings (key,value) VALUES ('calendar_celebrated',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
-      .bind(JSON.stringify({ date: hktParts().date })).run();
+    await setSettingJson(env, "calendar_celebrated",
+      { date: hktParts().date }, epochAtRequest);
     return json({ ok: true });
   }
   if (path === "/api/facts" && method === "GET") {
@@ -3343,14 +3661,25 @@ async function handleApi(request, env, url, ctx) {
     if (!text) return err("text required");
     const inserted = await env.DB.prepare(
       "INSERT INTO facts (text, source) SELECT ?,'manual' " +
-      "WHERE (SELECT COUNT(*) FROM facts) < 500",
-    ).bind(text).run();
-    if (!inserted.meta?.changes) return err("facts quota reached", 507);
+      "WHERE (SELECT COUNT(*) FROM facts) < 500 AND " + DATA_EPOCH_GUARD,
+    ).bind(text, epochAtRequest).run();
+    if (!inserted.meta?.changes) {
+      if (epochAtRequest !== null && await dataEpoch(env) !== epochAtRequest) {
+        return err("data changed while saving; reload and retry", 409);
+      }
+      return err("facts quota reached", 507);
+    }
     return json({ id: inserted.meta.last_row_id, text, source: "manual" }, 201);
   }
   const factDelete = path.match(/^\/api\/facts\/(\d+)$/);
   if (factDelete && method === "DELETE") {
-    await env.DB.prepare("DELETE FROM facts WHERE id=?").bind(Number(factDelete[1])).run();
+    const del = await env.DB.prepare(
+      "DELETE FROM facts WHERE id=? AND " + DATA_EPOCH_GUARD)
+      .bind(Number(factDelete[1]), epochAtRequest).run();
+    if (!del.meta?.changes && epochAtRequest !== null
+        && await dataEpoch(env) !== epochAtRequest) {
+      return err("data changed while saving; reload and retry", 409);
+    }
     return json({ ok: true });
   }
   const mediaGet = path.match(/^\/api\/media\/(\d+)$/);
@@ -3362,7 +3691,10 @@ async function handleApi(request, env, url, ctx) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (/%2f|%5c|\\/i.test(url.pathname)) {
+    // No percent-encoding anywhere in the path: every legitimate route
+    // and asset slug is plain ASCII, and encoded variants must not slip
+    // past the protected/public/sex routing checks below.
+    if (url.pathname.includes("%") || url.pathname.includes("\\")) {
       return json({ error: "bad path" }, 400);
     }
     // Path normalization guard: encoded dots, dot segments, duplicate

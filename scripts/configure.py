@@ -18,6 +18,19 @@ if not cfg_path.exists():
     sys.exit("config.json not found - copy config.example.json and fill it first")
 cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
 assert isinstance(cfg, dict), "config.json must be a JSON object"
+# Unknown keys are almost always typos that would silently do nothing
+# (e.g. "sex_mode_enable"): reject them against the example allowlist.
+try:
+    _known_keys = set(json.loads(
+        (ROOT / "config.example.json").read_text(encoding="utf-8")))
+except Exception:
+    _known_keys = set()
+_known_keys |= {"free_models", "nsfw_free_models",
+                "fallback_model", "fallback_model_2"}  # legacy aliases
+_unknown_keys = sorted(set(cfg) - _known_keys)
+assert not _unknown_keys, (
+    f"unknown config key(s): {', '.join(_unknown_keys)} "
+    "(check spelling against config.example.json)")
 
 mode = str(cfg.get("mode", "sfw")).lower()
 assert mode in ("sfw", "nsfw"), "mode must be 'sfw' or 'nsfw'"
@@ -151,6 +164,21 @@ if (ROOT / "src/character.js").exists() or "__COMPANION_NAME__" not in (ROOT / "
 
 assert isinstance(cfg.get("companion_name"), str) and cfg["companion_name"].strip(), \
     "companion_name required (non-empty string)"
+for _k, _max in (("companion_name", 40), ("app_name", 80)):
+    _v = cfg.get(_k)
+    assert _v is None or (isinstance(_v, str) and len(_v.strip()) <= _max
+        and not any(ord(c) < 32 or ord(c) == 127 for c in _v)), \
+        f"{_k} must be at most {_max} chars without control characters/newlines"
+def _is_placeholder(v):
+    s = str(v or "").strip()
+    return (not s or s.upper().startswith("REPLACE")
+            or bool(re.search(r"__[A-Z][A-Z0-9_]*__", s))
+            or "replace with the user's chosen" in s.lower()
+            or s.upper() in ("TODO", "TBD", "XXX"))
+assert not _is_placeholder(cfg["companion_name"]), \
+    "companion_name is still a placeholder"
+assert cfg.get("app_name") is None or not _is_placeholder(cfg["app_name"]), \
+    "app_name is still a placeholder"
 for _k in ("app_name", "dialogue_language", "summary_prompt", "memory_heading",
            "summary_heading", "old_summary_label", "recent_label", "user_label",
            "key_limit_error", "paid_cap_error"):
@@ -162,6 +190,8 @@ for _k in ("selfie_captions","video_captions","tap_lines","idle_lines"):
     assert _v is None or (isinstance(_v, list) and all(isinstance(x, str) and x.strip() for x in _v)), f"blank string in {_k}"
 _zl = cfg.get("zone_lines")
 assert _zl is None or (isinstance(_zl, dict) and all(isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v) for v in _zl.values())), "zone_lines values must be lists of non-blank strings"
+assert _zl is None or set(_zl) <= {"face", "body", "wings"}, \
+    f"unknown zone_lines key(s): {sorted(set(_zl) - {'face', 'body', 'wings'})} (only face/body/wings exist)"
 for _k in ("emotion_labels","sex_labels","ui_translations"):
     _v = cfg.get(_k)
     assert _v is None or (isinstance(_v, dict) and all(isinstance(x, str) and x.strip() for x in _v.values())), f"blank string in {_k}"
@@ -255,6 +285,8 @@ for _k in ("emotion_labels", "ui_translations", "sex_labels"):
 if cfg.get("emotion_labels") is not None:
     assert set(cfg["emotion_labels"]) >= {"neutral","happy","teasing","shy","jealous","submissive","sleepy"}, \
         "emotion_labels must cover all seven emotions (missing ones render as undefined)"
+    assert set(cfg["emotion_labels"]) <= {"neutral","happy","teasing","shy","jealous","submissive","sleepy"}, \
+        f"unknown emotion_labels key(s): {sorted(set(cfg['emotion_labels']) - {'neutral','happy','teasing','shy','jealous','submissive','sleepy'})}"
 if mode == "nsfw" and cfg.get("sex_mode_enabled"):
     _sl = cfg.get("sex_labels") or {}
     _need = {"handjob","handjob-glans-lick","glans-lick","blowjob","deepthroat","oral-ejaculation","facial",
@@ -264,11 +296,16 @@ if mode == "nsfw" and cfg.get("sex_mode_enabled"):
              "paizuri-blowjob","paizuri-oral-ejaculation"}
     assert set(_sl) >= _need and all(isinstance(v, str) and v for v in _sl.values()), \
         "sex_mode_enabled requires sex_labels for all 22 modes in the dialogue language"
+    assert set(_sl) <= _need, f"unknown sex_labels key(s): {sorted(set(_sl) - _need)}"
 if mode == "nsfw" and cfg.get("toy_buttons_enabled") is True:  # opt-in only; omitted = off
     _ta = cfg.get("toy_actions") or {}
+    assert isinstance(_ta, dict) and set(_ta) <= {"egg","wand","whip","mouth","finger"}, \
+        f"unknown toy_actions key(s): {sorted(set(_ta) - {'egg','wand','whip','mouth','finger'}) if isinstance(_ta, dict) else _ta!r}"
     assert set(_ta) >= {"egg","wand","whip","mouth","finger"}, \
         "toy_buttons_enabled requires toy_actions for all five buttons in the dialogue language"
     for _k, _v in _ta.items():
+        assert isinstance(_v, dict) and set(_v) <= {"lines", "emotion", "impulse", "vibrate"}, \
+            f"unknown toy_actions.{_k} key(s): {sorted(set(_v) - {'lines','emotion','impulse','vibrate'}) if isinstance(_v, dict) else _v!r}"
         assert isinstance(_v, dict) and isinstance(_v.get("lines"), list) and _v["lines"] \
             and all(isinstance(x, str) and x.strip() for x in _v["lines"]), f"toy_actions.{_k}.lines must be non-empty strings"
         assert _v.get("emotion", "teasing") in ("neutral","happy","teasing","shy","jealous","submissive","sleepy"), \
@@ -310,40 +347,84 @@ assert isinstance(_profiles, list) and _profiles, \
 _known_profiles = {"international","hk","tw","cn","sg","my","id","jp","kr","us","gb","ca","au","nz","in","islamic","christian"}
 assert all(isinstance(x, str) and x.strip().lower() in _known_profiles for x in _profiles), \
     f"holiday_profiles contains an unknown pack; known: {sorted(_known_profiles)} (use custom_holidays for unsupported places)"
-_profiles = [x.lower() for x in _profiles]
+# Dedupe (order-preserving) after normalising case/whitespace, so
+# ["HK", " hk "] cannot double-count a pack downstream.
+_profiles = list(dict.fromkeys(x.strip().lower() for x in _profiles))
 _religious_mode = str(cfg.get("religious_holiday_mode", "respectful")).lower()
 assert _religious_mode in ("off", "respectful", "celebrate"), \
     "religious_holiday_mode must be off/respectful/celebrate (ask which observances to include or avoid; never infer the user's religion)"
 _custom_holidays = cfg.get("custom_holidays") or []
 assert isinstance(_custom_holidays, list) and len(_custom_holidays) <= 100, \
     "custom_holidays must be a list of at most 100 holidays"
+_custom_holiday_keys = {"title", "date", "month", "day", "category",
+                        "religion", "lead_days", "leadDays", "note",
+                        "endDate", "fasting"}
 for _h in _custom_holidays:
-    assert isinstance(_h, dict) and isinstance(_h.get("title"), str) and _h["title"].strip() \
+    assert isinstance(_h, dict), "custom_holidays entries must be objects"
+    assert set(_h) <= _custom_holiday_keys, \
+        f"unknown custom_holidays key(s): {sorted(set(_h) - _custom_holiday_keys)} (allowed: {sorted(_custom_holiday_keys)})"
+    assert isinstance(_h.get("title"), str) and _h["title"].strip() \
         and len(_h["title"]) <= 60, "custom_holidays entries need a title (max 60 chars)"
+    for _lk in ("lead_days", "leadDays"):
+        assert _h.get(_lk) is None or (isinstance(_h[_lk], int)
+            and not isinstance(_h[_lk], bool) and 0 <= _h[_lk] <= 30), \
+            f"custom_holidays {_lk} must be an integer 0-30, not {_h.get(_lk)!r}"
+    assert _h.get("note") is None or (isinstance(_h["note"], str)
+        and len(_h["note"]) <= 200), \
+        "custom_holidays note must be a string of at most 200 chars"
+    assert _h.get("fasting") is None or isinstance(_h["fasting"], bool), \
+        "custom_holidays fasting must be true/false"
+    assert _h.get("endDate") is None or (isinstance(_h["endDate"], str)
+        and re.fullmatch(r"\d{4}-\d{2}-\d{2}", _h["endDate"])), \
+        "custom_holidays endDate must be YYYY-MM-DD"
     _has_date = isinstance(_h.get("date"), str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", _h["date"])
-    _has_md = isinstance(_h.get("month"), int) and isinstance(_h.get("day"), int) \
+    if _has_date:
+        from datetime import date as _date
+        try:
+            _date.fromisoformat(_h["date"])
+        except ValueError:
+            _has_date = False
+    _has_md = isinstance(_h.get("month"), int) and not isinstance(_h.get("month"), bool) \
+        and isinstance(_h.get("day"), int) and not isinstance(_h.get("day"), bool) \
         and 1 <= _h["month"] <= 12 and 1 <= _h["day"] <= 31
+    if _has_md:
+        from datetime import date as _date
+        try:
+            _date(2024, _h["month"], _h["day"])  # leap year: Feb 29 allowed
+        except ValueError:
+            _has_md = False
     assert _has_date or _has_md, \
-        "custom_holidays entries need date YYYY-MM-DD or month+day (from an official local calendar, never guessed)"
+        "custom_holidays entries need a real date YYYY-MM-DD or month+day (from an official local calendar, never guessed)"
     assert _h.get("category") in (None, "public", "cultural", "religious"), \
         "custom_holidays category must be public/cultural/religious"
-    assert _h.get("religion") is None or isinstance(_h["religion"], str), \
-        "custom_holidays religion must be a string when present"
+    assert _h.get("religion") is None or (isinstance(_h["religion"], str)
+        and len(_h["religion"]) <= 60), \
+        "custom_holidays religion must be a string (max 60 chars) when present"
+    if _has_date and _has_md:
+        assert int(_h["date"][5:7]) == _h["month"] and int(_h["date"][8:10]) == _h["day"], \
+            "custom_holidays date and month/day disagree: give one or make them match"
 # ---- companion settings defaults (editable later in the app)
 for _k, _max in (("personality", 2000), ("character_setting", 4000)):
     assert cfg.get(_k) is None or (isinstance(cfg[_k], str) and len(cfg[_k]) <= _max), \
         f"{_k} must be a string of at most {_max} chars"
+    assert cfg.get(_k) is None or not _is_placeholder(cfg[_k]), \
+        f"{_k} is still a placeholder: write it for this companion"
 for _k in ("self_names", "address_names"):
     _v = cfg.get(_k)
     assert _v is None or (isinstance(_v, list) and 1 <= len(_v) <= 8
-        and all(isinstance(x, str) and x.strip().strip() and len(x.strip()) <= 40 for x in _v)), \
-        f"{_k} must be a list of 1-8 names (multiple names are chosen contextually at random)"
+        and all(isinstance(x, str) and x.strip().strip() and len(x.strip()) <= 40
+                and not _is_placeholder(x)
+                and not any(ord(c) < 32 or ord(c) == 127 for c in x) for x in _v)), \
+        f"{_k} must be a list of 1-8 real names (no placeholders/control characters)"
 _auto_titles = cfg.get("auto_anniversary_titles") or {}
 assert isinstance(_auto_titles, dict), "auto_anniversary_titles must be an object"
+assert set(_auto_titles) <= {"first_install", "first_sex"}, \
+    f"unknown auto_anniversary_titles key(s): {sorted(set(_auto_titles) - {'first_install', 'first_sex'})}"
 for _k in ("first_install", "first_sex"):
     assert _auto_titles.get(_k) is None or (isinstance(_auto_titles[_k], str)
-        and _auto_titles[_k].strip() and len(_auto_titles[_k]) <= 60), \
-        f"auto_anniversary_titles.{_k} must be a short title in the dialogue language"
+        and _auto_titles[_k].strip() and len(_auto_titles[_k]) <= 60
+        and not _is_placeholder(_auto_titles[_k])), \
+        f"auto_anniversary_titles.{_k} must be a short real title in the dialogue language"
 _tz = str(cfg.get("timezone", "Asia/Hong_Kong"))
 assert re.fullmatch(r"[A-Za-z_]+(/[A-Za-z0-9_+-]+)+|UTC|GMT", _tz) \
     and not _tz.startswith(("posix/", "right/", "Factory", "localtime")) \
@@ -389,6 +470,197 @@ def js_inner(v):
     return (json.dumps(str(v), ensure_ascii=False)[1:-1]
             .replace("`", "\\u0060").replace("${", "\\u0024{"))
 
+
+# ---- JS lexer helpers for the ui_translations completeness scan ----
+# A real (small) scanner, not a regex: single/double-quoted strings,
+# template literals with recursively nested ${...} interpolations
+# (strings inside interpolations count too), comments and regex
+# literals skipped. Segments are the raw source text between
+# interpolations, so a segment containing a literal backslash-n is
+# required verbatim (JSON key "\\n") and plain replacement finds it.
+_JS_REGEX_AFTER_WORDS = {"return", "typeof", "case", "delete", "void",
+                         "in", "of", "new", "yield", "await", "do", "else"}
+def _js_scan(src, i=0, stop_brace=False):
+    """Scan JS code from i; return (segments, next_i). With stop_brace,
+    stop at the unmatched '}' closing a template interpolation."""
+    segments = []
+    n = len(src)
+    depth = 0
+    last_sig = None   # last significant code char
+    last_word = ""
+    while i < n:
+        c = src[i]
+        if c in " \t\r\n":
+            i += 1; continue
+        if src.startswith("//", i):
+            j = src.find("\n", i)
+            i = n if j < 0 else j + 1; continue
+        if src.startswith("/*", i):
+            j = src.find("*/", i + 2)
+            i = n if j < 0 else j + 2; continue
+        if c in "'\"":
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2; continue
+                if src[j] == c or src[j] == "\n":
+                    break
+                j += 1
+            segments.append(src[i + 1:j])
+            i = j + 1; last_sig = c; last_word = ""; continue
+        if c == "`":
+            j = i + 1; seg_start = j
+            while j < n:
+                if src[j] == "\\":
+                    j += 2; continue
+                if src[j] == "`":
+                    segments.append(src[seg_start:j]); j += 1; break
+                if src.startswith("${", j):
+                    segments.append(src[seg_start:j])
+                    inner, j = _js_scan(src, j + 2, stop_brace=True)
+                    segments.extend(inner)
+                    seg_start = j  # j is just past the closing }
+                    continue
+                j += 1
+            else:
+                segments.append(src[seg_start:j])
+            i = j; last_sig = "`"; last_word = ""; continue
+        if c == "/":
+            regex_ok = (last_sig is None or last_word in _JS_REGEX_AFTER_WORDS
+                        or last_sig in "(,=:[!&|?{};+-*%<>^~")
+            if regex_ok:
+                j = i + 1; in_class = False
+                while j < n:
+                    if src[j] == "\\":
+                        j += 2; continue
+                    if src[j] == "[":
+                        in_class = True
+                    elif src[j] == "]":
+                        in_class = False
+                    elif src[j] == "/" and not in_class:
+                        j += 1; break
+                    elif src[j] == "\n":
+                        break
+                    j += 1
+                while j < n and (src[j].isalpha()):
+                    j += 1  # flags
+                i = j; last_sig = "/"; last_word = ""; continue
+            i += 1; last_sig = "/"; last_word = ""; continue
+        if c == "{":
+            depth += 1; i += 1; last_sig = c; last_word = ""; continue
+        if c == "}":
+            if stop_brace and depth == 0:
+                return segments, i + 1
+            depth = max(0, depth - 1); i += 1; last_sig = c; last_word = ""; continue
+        if c.isalpha() or c in "_$":
+            j = i
+            while j < n and (src[j].isalnum() or src[j] in "_$"):
+                j += 1
+            last_word = src[i:j]; last_sig = "x"; i = j; continue
+        i += 1; last_sig = c; last_word = ""
+    return segments, i
+
+def _js_string_segments(src):
+    return _js_scan(src)[0]
+
+def _js_balanced_end(src, j):
+    """Index just past the bracket matching src[j] ('{' or '['),
+    skipping strings/templates/comments/regexes."""
+    open_c, close_c = src[j], ("}" if src[j] == "{" else "]")
+    depth = 0; i = j; n = len(src)
+    # Reuse the scanner by walking token-ish: simplest correct route is
+    # a dedicated pass mirroring _js_scan's skipping rules.
+    last_sig = None; last_word = ""
+    while i < n:
+        c = src[i]
+        if src.startswith("//", i):
+            k = src.find("\n", i); i = n if k < 0 else k + 1; continue
+        if src.startswith("/*", i):
+            k = src.find("*/", i + 2); i = n if k < 0 else k + 2; continue
+        if c in "'\"`":
+            if c == "`":
+                # template: interpolations may contain the close bracket
+                k = i + 1
+                while k < n:
+                    if src[k] == "\\":
+                        k += 2; continue
+                    if src[k] == "`":
+                        k += 1; break
+                    if src.startswith("${", k):
+                        _, k = _js_scan(src, k + 2, stop_brace=True); continue
+                    k += 1
+                i = k
+            else:
+                k = i + 1
+                while k < n:
+                    if src[k] == "\\":
+                        k += 2; continue
+                    if src[k] == c or src[k] == "\n":
+                        break
+                    k += 1
+                i = k + 1
+            last_sig = c; last_word = ""; continue
+        if c == "/":
+            regex_ok = (last_sig is None or last_word in _JS_REGEX_AFTER_WORDS
+                        or last_sig in "(,=:[!&|?{};+-*%<>^~")
+            if regex_ok:
+                k = i + 1; in_class = False
+                while k < n:
+                    if src[k] == "\\":
+                        k += 2; continue
+                    if src[k] == "[":
+                        in_class = True
+                    elif src[k] == "]":
+                        in_class = False
+                    elif src[k] == "/" and not in_class:
+                        k += 1; break
+                    elif src[k] == "\n":
+                        break
+                    k += 1
+                while k < n and src[k].isalpha():
+                    k += 1
+                i = k; last_sig = "/"; last_word = ""; continue
+            i += 1; last_sig = "/"; last_word = ""; continue
+        if c == open_c:
+            depth += 1
+        elif c == close_c:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        if c.isalpha() or c in "_$":
+            k = i
+            while k < n and (src[k].isalnum() or src[k] in "_$"):
+                k += 1
+            last_word = src[i:k]; last_sig = "x"; i = k; continue
+        if c not in " \t\r\n":
+            last_sig = c; last_word = ""
+        i += 1
+    return n
+
+# Regions whose strings must never be translated/replaced: dialogue
+# normalisation rules, emotion/sex matching, and the canned-line /
+# label blocks configure replaces wholesale from config.
+_PROTECTED_MARKERS = ("function normalizeTaiwanDialogue",
+                      "function normalizeCantonese",
+                      "function inferEmotion", "function sexFeature",
+                      "function resolveSexMode", "function detectSexMode",
+                      "const TAP_LINES", "const ZONE_LINES",
+                      "const IDLE_LINES", "const TOY_ACTIONS",
+                      "const EMOTION_LABELS", "const SEX_MODES",
+                      "const SEX_LABELS")
+def _protected_spans(src_text):
+    spans = []
+    for marker in _PROTECTED_MARKERS:
+        i = src_text.find(marker)
+        if i < 0:
+            continue
+        cands = [x for x in (src_text.find("{", i), src_text.find("[", i)) if x >= 0]
+        if not cands:
+            continue
+        j = min(cands)
+        spans.append((i, _js_balanced_end(src_text, j)))
+    return sorted(spans)
+
 # ---- PIN page text: auto-translated by the installing agent into the
 # user's language system (script/variant included); see AGENT-INSTALL.md.
 PIN_DEFAULTS = {
@@ -402,6 +674,8 @@ assert cfg.get("pin_text") is None or isinstance(cfg["pin_text"], dict), "pin_te
 if cfg.get("pin_text") is not None:
     assert set(cfg["pin_text"]) >= set(PIN_DEFAULTS), \
         "pin_text must translate ALL five strings (partial translation leaves the Taiwan Traditional default on the PIN page)"
+    assert set(cfg["pin_text"]) <= set(PIN_DEFAULTS), \
+        f"unknown pin_text key(s): {sorted(set(cfg['pin_text']) - set(PIN_DEFAULTS))} (only {sorted(PIN_DEFAULTS)} exist)"
 pin_text = {**PIN_DEFAULTS, **(cfg.get("pin_text") or {})}
 assert all(isinstance(pin_text[k], str) and pin_text[k].strip() and pin_text[k].replace("{minutes}","").replace("{seconds}","").strip() for k in PIN_DEFAULTS), \
     "pin_text needs non-empty prompt/button/wrong/lock_minutes/lock_seconds strings"
@@ -409,10 +683,17 @@ assert "{minutes}" in pin_text["lock_minutes"] and "{seconds}" in pin_text["lock
     "pin_text lock_minutes/lock_seconds must keep {minutes}/{seconds}"
 _lang = str(cfg.get("dialogue_language", "")).lower()
 _lang_tag = str(cfg.get("lang_tag", "en")).lower()
-_is_taiwan_traditional = any(k in _lang for k in ("taiwan", "台灣", "臺灣", "zh-tw", "zh-hant-tw")) \
-    or _lang_tag in ("zh-tw", "zh-hant-tw")
-if _is_taiwan_traditional and _lang_tag not in ("zh-tw", "zh-hant-tw"):
+_lang_says_taiwan = any(k in _lang for k in
+    ("taiwan", "台灣", "臺灣", "zh-tw", "zh-hant-tw", "繁體", "繁体"))
+_tag_says_taiwan = _lang_tag in ("zh-tw", "zh-hant-tw")
+_is_taiwan_traditional = _lang_says_taiwan or _tag_says_taiwan
+if _lang_says_taiwan and not _tag_says_taiwan:
     raise SystemExit("dialogue_language is Taiwan Traditional Chinese but lang_tag is not zh-TW/zh-Hant-TW: fix lang_tag so the PIN/UI language guard cannot be bypassed")
+if _tag_says_taiwan and any(k in _lang for k in (
+        "english", "cantonese", "廣東", "粵語", "japanese", "korean",
+        "spanish", "french", "german", "simplified", "簡體", "简体",
+        "hong kong", "香港")):
+    raise SystemExit("lang_tag is zh-TW/zh-Hant-TW but dialogue_language says another language: make dialogue_language and lang_tag agree")
 
 if _is_taiwan_traditional:
     # Default Chinese-quality pipeline for Taiwan Traditional installs:
@@ -462,7 +743,9 @@ if not _is_taiwan_traditional:
         _s = _m.group(1).strip()
         if _s and "__PIN_" not in _s:
             _required.add(_s)
-    for _m in re.finditer(r'(?:aria-label|placeholder|title)="([^"]*[\u4e00-\u9fff][^"]*)"', _html):
+    for _m in re.finditer(r'(?:aria-label|placeholder|title|alt)="([^"]*[\u4e00-\u9fff][^"]*)"', _html):
+        _required.add(_m.group(1).strip())
+    for _m in re.finditer(r"(?:aria-label|placeholder|title|alt)='([^']*[\u4e00-\u9fff][^']*)'", _html):
         _required.add(_m.group(1).strip())
     _required |= {
         "傳不出去", "重試", "重試中…", "對話已清除。", "清除不了，再試一次吧。",
@@ -493,9 +776,39 @@ if not _is_taiwan_traditional:
     if not (mode == "nsfw" and cfg.get("sex_mode_enabled")):
         _required -= {"性愛模式", "退出性愛模式", "✕ 退出", "隱藏聊天欄",
                       "隱藏／顯示聊天欄", "回想模式", "回想", "關閉回想"}
+    # Scan app.js for dynamic UI strings (status/calendar/import/wipe/
+    # outfit/anniversary toasts and labels) outside the regions that
+    # must never be translated: normalize rules, emotion/sex regexes,
+    # and the configure-replaced canned-line/label blocks.
+    _app_src = (ROOT / "public/app.js").read_text(encoding="utf-8")
+    # Blank protected regions (same spans fix_app never replaces in),
+    # preserving offsets/newlines, then scan every string segment:
+    # single/double-quoted, template segments and strings nested in
+    # template interpolations, down to 1-character segments (天/張/次).
+    # Backslash escapes do NOT exempt a segment: a visible string with
+    # a literal \\n still needs translating (key keeps the raw \\n).
+    _chars = list(_app_src)
+    for _a, _b in _protected_spans(_app_src):
+        for _i in range(_a, _b):
+            if _chars[_i] != "\n":
+                _chars[_i] = " "
+    for _seg in _js_string_segments("".join(_chars)):
+        _seg = _seg.strip()
+        if (len(_seg) >= 1 and re.search(r"[\u3400-\u9fff\uf900-\ufaff]", _seg)
+                and not re.search(r"__PIN_|__LANG_|__TIMEZONE__", _seg)):
+            _required.add(_seg)
+    if not (mode == "nsfw" and cfg.get("sex_mode_enabled")):
+        _required = {s for s in _required
+                     if "性愛模式" not in s and "回想" not in s
+                     and "隱藏聊天欄" not in s and "顯示聊天欄" not in s}
     _ui = cfg.get("ui_translations") or {}
+    # Same written form in the target language (e.g. Japanese kanji):
+    # an identical entry is acceptable proof it was reviewed.
+    _same_form = {"記憶", "性格", "心情", "精力", "放大", "刪除", "修改",
+                  "儲存", "紀念日", "親密度", "下載", "取消"}
     _missing = sorted(s for s in _required
-                      if not _ui.get(s) or _ui.get(s) == s)
+                      if not _ui.get(s)
+                      or (_ui.get(s) == s and s not in _same_form))
     if _missing:
         raise SystemExit(
             "ui_translations incomplete for a non-Taiwan-Traditional dialogue language: "
@@ -575,9 +888,9 @@ def fix_index(t):
             parts.append(r"\b" + e + r"\b" if re.fullmatch(r"[A-Za-z0-9 ]+", w) else e)
         return "|".join(parts)
     if extra.get("video"):
-        t = t.replace(r"/(自拍片|傳片|拍片|\bvideos?\b)/i", "/(" + kw(list(dict.fromkeys(extra["video"] + ["自拍片", "傳片", "拍片", "video"]))) + ")/i")
+        t = t.replace(r"/(自拍影片|自拍片|傳影片|傳片|拍影片|拍片|\bvideos?\b)/i", "/(" + kw(list(dict.fromkeys(extra["video"] + ["自拍影片", "自拍片", "傳影片", "傳片", "拍影片", "拍片", "video"]))) + ")/i")
     if extra.get("selfie"):
-        t = t.replace(r"/(自拍|傳相|影相|\bselfies?\b|\bphotos?\b)/i", "/(" + kw(list(dict.fromkeys(extra["selfie"] + ["自拍", "傳相", "影相", "selfie", "photo"]))) + ")/i")
+        t = t.replace(r"/(自拍|傳照片|傳相|拍照|影相|\bselfies?\b|\bphotos?\b)/i", "/(" + kw(list(dict.fromkeys(extra["selfie"] + ["自拍", "傳照片", "傳相", "拍照", "影相", "selfie", "photo"]))) + ")/i")
     if cfg.get("extra_nsfw_keywords"):
         t = t.replace("const EXTRA_NSFW_KEYWORDS = [];",
                       f"const EXTRA_NSFW_KEYWORDS = {js(cfg['extra_nsfw_keywords'])};")
@@ -676,12 +989,22 @@ def fix_app(t):
                    lambda _: f"const SEX_LABELS={js(cfg['sex_labels'])};", t, flags=re.S)
     # Translations first: keys may contain __COMPANION_NAME__ placeholders,
     # and destinations may keep them for the name substitution below.
+    # Never replace inside normalize rules / emotion & sex regexes: a UI
+    # word that also appears there must not corrupt matching logic.
+    def _replace_outside(src_text, old, new):
+        out, pos = [], 0
+        for a, b in _protected_spans(src_text):
+            out.append(src_text[pos:a].replace(old, new))
+            out.append(src_text[a:b])
+            pos = b
+        out.append(src_text[pos:].replace(old, new))
+        return "".join(out)
     for src, dst in sorted((cfg.get("ui_translations") or {}).items(), key=lambda kv: -len(kv[0])):
         if src:
             esc = js_inner(dst)
             if "${" in src and "${" in dst:
                 esc = esc.replace("\\u0024{", "${")  # keep template interpolation
-            t = t.replace(src, esc)
+            t = _replace_outside(t, src, esc)
     t = t.replace("__COMPANION_NAME__", js_inner(name)).replace("__APP_NAME__", js_inner(app_name))
     return pin_replace(t, js_strings=True)
 patch("public/app.js", fix_app)
@@ -772,9 +1095,11 @@ RELIGIOUS_HOLIDAY_MODE = {json.dumps(_religious_mode)}
 CUSTOM_HOLIDAYS = {json.dumps(json.dumps(_custom_holidays, ensure_ascii=False))}
 ''', encoding="utf-8")
 
-for _f in ("public/app.js","public/index.html","src/index.js"):
+for _f in ("public/app.js","public/index.html","src/index.js","public/sw.js",
+           "public/manifest.webmanifest","wrangler.toml","src/character.js"):
     _t=(ROOT/_f).read_text()
-    assert "__COMPANION_NAME__" not in _t and "__LANG_TAG__" not in _t and "__TIMEZONE__" not in _t and "__HOLIDAY_" not in _t and "__DEFAULT_" not in _t and "__AUTO_" not in _t and "__RELIGIOUS_" not in _t, f"unresolved placeholder in {_f}"
+    _left=re.findall(r"__[A-Z][A-Z0-9_]*__",_t)
+    assert not _left, f"unresolved placeholder(s) {_left[:5]} in {_f}"
 _app=(ROOT/"public/app.js").read_text()
 assert ("const ADULT_MODE = false;" in _app) == (mode=="sfw"), "ADULT_MODE postcondition failed"
 assert ("const SEX_MODE_ENABLED = false;" in _app) == (not cfg.get("sex_mode_enabled")), "SEX_MODE_ENABLED mapping failed"
@@ -783,13 +1108,28 @@ _wrangler=(ROOT/"wrangler.toml").read_text()
 assert f'DAILY_SELFIE_ENABLED = "{"0" if cfg.get("daily_selfie_enabled") is False else "1"}"' in _wrangler, "daily selfie mapping failed"
 assert f'WEEKLY_VIDEO_ENABLED = "{"0" if cfg.get("weekly_video_enabled") is False else "1"}"' in _wrangler, "weekly video mapping failed"
 _sw=(ROOT/"public/sw.js").read_text()
+_html_out=(ROOT/"public/index.html").read_text()
 _worker=(ROOT/"src/index.js").read_text()
 _versions={_v for _v in [re.search(r'APP_VERSION = "v(\d+)"',_app),re.search(r'WORKER_VERSION = "v(\d+)"',_worker),re.search(r'shell-v(\d+)',_sw)] if _v}
 _version_nums={_m.group(1) for _m in _versions}
 assert len(_version_nums)==1, f"app/worker/service-worker version mismatch: {_version_nums}"
 _version=_version_nums.pop()
 assert f'/app.js?v={_version}' in _sw and f'/styles.css?v={_version}' in _sw, "service worker pre-cache shell version mismatch"
-_html_out=(ROOT/"public/index.html").read_text()
+assert f'/app.js?v={_version}' in _html_out and f'/styles.css?v={_version}' in _html_out, "index.html app/styles ?v= version mismatch"
+assert f'bedroom-bg.webp?v={_version}' in _html_out, "index.html bedroom-bg ?v= version mismatch"
+assert f'/sw.js?v={_version}' in _app, "service-worker register ?v= version mismatch"
+assert f'companion-sw-v{_version}' in _app, "sessionStorage sw-reload key version mismatch"
+# Absence of stale versions: every ?v=, shell-v, sw-v and VERSION
+# literal in the shipped shell/worker must be the current version --
+# a missed spot in a version bump fails here instead of shipping a
+# permanently cached old asset.
+for _fname, _text in (("public/app.js", _app), ("public/index.html", _html_out),
+                      ("public/sw.js", _sw), ("src/index.js", _worker)):
+    _stale = sorted({m for m in re.findall(
+        r"\?v=(\d+)|shell-v(\d+)|sw-v(\d+)|VERSION = \"v(\d+)\"", _text)
+        for m in [next(g for g in m if g)] if m != _version})
+    assert not _stale, f"stale version(s) {_stale} in {_fname} (current v{_version}): update every ?v=/shell-v/sw-v/VERSION literal"
 assert ('id="toy-bar" style="display:none"' in _html_out) == (cfg.get("toy_buttons_enabled") is not True), "toy bar mapping failed"
 print(f"Configured '{name}' ({app_name}), mode={mode}, outfits={outfits}, "
-      f"sex_mode={bool(cfg.get('sex_mode_enabled'))}. Next: AGENT-INSTALL.md step 6 (assets) then deploy.")
+      f"sex_mode={bool(cfg.get('sex_mode_enabled'))}. Next: AGENT-INSTALL.md "
+      "step 7 (set secrets, deploy), then step 8 (upload assets, verify).")

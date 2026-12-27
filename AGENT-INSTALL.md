@@ -251,7 +251,12 @@ Fill every field from the questionnaire. **No secrets in this file.**
   including buttons, placeholders, toasts, aria-labels and the drawer.
   The template UI is Taiwan Traditional Chinese; leave the map empty only
   for that language. `configure.py` enforces completeness otherwise, so an
-  unchanged example config cannot ship the wrong UI.
+  unchanged example config cannot ship the wrong UI. Keys are the exact
+  string segments configure scans (single/double-quoted and template
+  fragments, down to one character like `天`/`張`, including strings
+  nested in `${...}`); a segment containing a literal `\n` escape keeps
+  it in the key (JSON `"\\n"`), while the translation may use a real
+  newline.
 
 ### Mode, provider and feature fields
 
@@ -428,7 +433,9 @@ integrate only after the phone test passes, then delete the test page.
 ```sh
 python3 scripts/configure.py
 node --check public/app.js
+node --check public/sw.js
 node --check src/index.js
+node --check src/character.js
 wrangler secret put CHAT_API_KEY    # user pastes their provider key
 wrangler secret put APP_PIN         # user types their chosen PIN
 wrangler secret put SESSION_SECRET  # long random string
@@ -450,7 +457,7 @@ Character assets are batch direct-uploaded after the first deploy, because
 the endpoint needs the live Worker and `UPLOAD_TOKEN`:
 
 ```sh
-COMPANION_URL=<their-url> UPLOAD_TOKEN=<token> \
+COMPANION_URL=<their-url> UPLOAD_TOKEN_FILE=~/.companion-upload-token \
 python3 scripts/seed-assets.py public/assets/hi \
   public/assets/bedroom-bg.webp public/assets/icon-192.png \
   public/assets/icon-512.png public/assets/apple-touch-icon.png
@@ -470,7 +477,7 @@ python3 scripts/seed-assets.py public/assets/hi \
 Seed the media pool:
 
 ```sh
-COMPANION_URL=<their-url> UPLOAD_TOKEN=<token> \
+COMPANION_URL=<their-url> UPLOAD_TOKEN_FILE=~/.companion-upload-token \
 python3 scripts/seed-pool.py selfie file.webp
 # or: python3 scripts/seed-pool.py video clip.mp4
 ```
@@ -584,9 +591,20 @@ silently become Secret Lover, and paid generation still needs a quoted cap.
 
 ## 6. Deploy and bust caches
 
-- Bump `?v=` for `app.js`/`styles.css` in `index.html` and the
-  service-worker cache name together; app, Worker and service-worker
-  versions must agree.
+- **Refresh D1 triggers**: `schema.sql` triggers/quotas do not update
+  themselves. Re-apply the trigger definitions from the new
+  `schema.sql` (`DROP TRIGGER IF EXISTS ...; CREATE TRIGGER ...` for
+  each trigger, in one batch) so size/count guards match the new code;
+  never drop tables or data to do this. Verify with
+  `SELECT name FROM sqlite_master WHERE type='trigger';` afterwards.
+- **Version bump checklist** (every place, same number): Worker
+  `WORKER_VERSION` in `src/index.js`; `APP_VERSION` in `public/app.js`;
+  service-worker cache name and pre-cache `/app.js?v=` + `/styles.css?v=`
+  in `public/sw.js`; `styles.css?v=`, `app.js?v=` and
+  `bedroom-bg.webp?v=` in `public/index.html`; the
+  `navigator.serviceWorker.register("/sw.js?v=...")` call and the
+  `companion-sw-v...` sessionStorage key in `public/app.js`.
+  `configure.py` postconditions check all of these agree.
 - Deploy the Worker to publish changed shell code; asset upload accepts
   media, not shell code. Direct-upload any newly generated assets and
   verify each one.

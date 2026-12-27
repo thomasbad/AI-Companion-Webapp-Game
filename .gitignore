@@ -17,3 +17,12 @@ node_modules/
 public/assets/*
 !public/assets/README.txt
 manifest.json
+.env.*
+.dev.vars.*
+backups/
+exports/
+pool/
+media/
+*token*
+*.key
+*.pem
