@@ -162,10 +162,10 @@ WHEN LENGTH(NEW.model) > 128 OR NEW.paid NOT IN (0,1)
 BEGIN SELECT RAISE(ABORT, 'usage rejected'); END;
 
 CREATE TRIGGER IF NOT EXISTS trg_settings_guard_insert BEFORE INSERT ON settings
-WHEN LENGTH(NEW.key) > 64 OR LENGTH(NEW.value) > 1000
+WHEN LENGTH(NEW.key) > 64 OR LENGTH(NEW.value) > CASE WHEN NEW.key='companion_settings' THEN 16000 ELSE 1000 END
 BEGIN SELECT RAISE(ABORT, 'setting too large'); END;
 CREATE TRIGGER IF NOT EXISTS trg_settings_guard_update BEFORE UPDATE ON settings
-WHEN LENGTH(NEW.key) > 64 OR LENGTH(NEW.value) > 1000
+WHEN LENGTH(NEW.key) > 64 OR LENGTH(NEW.value) > CASE WHEN NEW.key='companion_settings' THEN 16000 ELSE 1000 END
 BEGIN SELECT RAISE(ABORT, 'setting too large'); END;
 
 CREATE TRIGGER IF NOT EXISTS trg_assets_guard_insert BEFORE INSERT ON assets

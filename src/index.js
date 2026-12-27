@@ -20,7 +20,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 //   compatible endpoint, a self-hosted gateway, ...). The API key secret
 //   is CHAT_API_KEY (OPENROUTER_API_KEY is still accepted as a fallback
 //   so existing installations keep working unchanged).
-const WORKER_VERSION = "v112";
+const WORKER_VERSION = "v113";
 // Bounded debug log (ring buffer in D1): at most 300 rows, each detail
 // truncated to 500 chars, so the table stays under ~200KB forever.
 // Never log chat text, PINs, tokens, or API keys.
@@ -183,6 +183,26 @@ async function ensureSettingsTable(env) {
   await env.DB.prepare(
     "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
   ).run();
+  // Migrate pre-v113 settings guards: companion_settings JSON may be up
+  // to ~16k (2000-char personality + 4000-char character setting + name
+  // lists, JSON-escaped); the old 1000-char cap rejected valid saves.
+  const guard = await env.DB.prepare(
+    "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_settings_guard_insert'",
+  ).first().catch(() => null);
+  if (guard && !String(guard.sql || "").includes("companion_settings")) {
+    await env.DB.prepare("DROP TRIGGER IF EXISTS trg_settings_guard_insert").run();
+    await env.DB.prepare("DROP TRIGGER IF EXISTS trg_settings_guard_update").run();
+    await env.DB.prepare(
+      "CREATE TRIGGER trg_settings_guard_insert BEFORE INSERT ON settings " +
+      "WHEN LENGTH(NEW.key) > 64 OR LENGTH(NEW.value) > CASE WHEN NEW.key='companion_settings' THEN 16000 ELSE 1000 END " +
+      "BEGIN SELECT RAISE(ABORT, 'setting too large'); END",
+    ).run();
+    await env.DB.prepare(
+      "CREATE TRIGGER trg_settings_guard_update BEFORE UPDATE ON settings " +
+      "WHEN LENGTH(NEW.key) > 64 OR LENGTH(NEW.value) > CASE WHEN NEW.key='companion_settings' THEN 16000 ELSE 1000 END " +
+      "BEGIN SELECT RAISE(ABORT, 'setting too large'); END",
+    ).run();
+  }
   settingsTableReady = true;
 }
 // Fail closed: a DB error must never resurrect revoked sessions by

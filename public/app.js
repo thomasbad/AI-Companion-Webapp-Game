@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v112";
+const APP_VERSION = "v113";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -1814,7 +1814,7 @@ function renderAnniversaries(listData){
     edit.addEventListener("click",()=>{
       editingAnniversaryId=a.id;
       $("anniversary-title").value=a.title||"";
-      $("anniversary-date").value=a.year?original:"";
+      $("anniversary-date").value=a.year?original:(a.date||"");
       $("anniversary-lead").value=a.lead_days??3;
       $("anniversary-note").value=a.note||"";
       $("anniversary-repeat").checked=!!a.repeat_yearly;
@@ -2050,7 +2050,7 @@ $("import-file").addEventListener("change", async (e) => {
   }
   const nMsg = Array.isArray(data?.messages) ? data.messages.length : 0;
   const nFact = Array.isArray(data?.facts) ? data.facts.length : 0; const nSum = Array.isArray(data?.summaries) ? data.summaries.length : 0; const nAnn = Array.isArray(data?.anniversaries) ? data.anniversaries.length : 0;
-  if (data && !nMsg && !nFact && !nAnn && !data.companionSettings && !Array.isArray(data?.summaries)) {
+  if (data && !nMsg && !nFact && !nAnn && !data.companionSettings && !data.relationship && !data.holiday && !Array.isArray(data?.summaries)) {
     toast("這個檔案不是匯出紀錄格式。", false); return;
   }
   const counts = data ? `${nMsg} 則對話、${nFact} 條記憶、${nSum} 份摘要、${nAnn} 個紀念日` : "這個檔案的紀錄";
@@ -2101,10 +2101,10 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js?v=112", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v112"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v113"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v112", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v113", "1"); } catch (e) {}
       location.reload();
     }
   });
