@@ -208,3 +208,22 @@ BEGIN SELECT RAISE(ABORT, 'usage rejected'); END;
 CREATE TRIGGER IF NOT EXISTS trg_debug_guard_update BEFORE UPDATE ON debug_logs
 WHEN LENGTH(NEW.level) > 10 OR LENGTH(NEW.event) > 80 OR LENGTH(NEW.detail) > 500
 BEGIN SELECT RAISE(ABORT, 'log too large'); END;
+
+CREATE TABLE IF NOT EXISTS anniversaries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  month INTEGER NOT NULL CHECK (month BETWEEN 1 AND 12),
+  day INTEGER NOT NULL CHECK (day BETWEEN 1 AND 31),
+  year INTEGER,
+  repeat_yearly INTEGER NOT NULL DEFAULT 1 CHECK (repeat_yearly IN (0,1)),
+  lead_days INTEGER NOT NULL DEFAULT 3 CHECK (lead_days BETWEEN 0 AND 30),
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TRIGGER IF NOT EXISTS trg_anniversaries_guard_insert BEFORE INSERT ON anniversaries
+WHEN LENGTH(NEW.title) > 60 OR LENGTH(NEW.note) > 200
+  OR (SELECT COUNT(*) FROM anniversaries) >= 100
+BEGIN SELECT RAISE(ABORT, 'anniversary rejected'); END;
+CREATE TRIGGER IF NOT EXISTS trg_anniversaries_guard_update BEFORE UPDATE ON anniversaries
+WHEN LENGTH(NEW.title) > 60 OR LENGTH(NEW.note) > 200
+BEGIN SELECT RAISE(ABORT, 'anniversary rejected'); END;

@@ -20,7 +20,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 //   compatible endpoint, a self-hosted gateway, ...). The API key secret
 //   is CHAT_API_KEY (OPENROUTER_API_KEY is still accepted as a fallback
 //   so existing installations keep working unchanged).
-const WORKER_VERSION = "v109";
+const WORKER_VERSION = "v110";
 // Bounded debug log (ring buffer in D1): at most 300 rows, each detail
 // truncated to 500 chars, so the table stays under ~200KB forever.
 // Never log chat text, PINs, tokens, or API keys.
@@ -378,6 +378,174 @@ function timeMinutes(value, fallback = 22 * 60) {
   if (!m) return fallback;
   const h = Number(m[1]), min = Number(m[2]);
   return h <= 23 && min <= 59 ? h * 60 + min : fallback;
+}
+
+
+// --- relationship state + festival/anniversary calendar ---
+// Deterministic, no extra model calls. State lives in settings as JSON;
+// anniversaries in their own table. Both ride along in export/import.
+let anniversariesTableReady=false;
+async function ensureAnniversariesTable(env){
+  if(anniversariesTableReady) return;
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS anniversaries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,
+    month INTEGER NOT NULL, day INTEGER NOT NULL, year INTEGER,
+    repeat_yearly INTEGER NOT NULL DEFAULT 1, lead_days INTEGER NOT NULL DEFAULT 3,
+    note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')))`).run();
+  anniversariesTableReady=true;
+}
+const REL_DEFAULT={mood:65,intimacy:70,energy:70,clinginess:60};
+const clamp100=(n,f)=>{const v=Number(n);return Number.isFinite(v)?Math.max(0,Math.min(100,Math.round(v))):f;};
+function cleanRelationship(v){
+  const o=(v&&typeof v==="object"&&!Array.isArray(v))?v:{};
+  return {mood:clamp100(o.mood,REL_DEFAULT.mood),intimacy:clamp100(o.intimacy,REL_DEFAULT.intimacy),
+    energy:clamp100(o.energy,REL_DEFAULT.energy),clinginess:clamp100(o.clinginess,REL_DEFAULT.clinginess),
+    updatedAt:Number.isFinite(Number(o.updatedAt))?Number(o.updatedAt):Date.now(),
+    lastChatDate:typeof o.lastChatDate==="string"?o.lastChatDate.slice(0,10):"",
+    streak:Math.max(0,Math.min(10000,parseInt(o.streak,10)||0))};
+}
+async function saveRelationship(env,state){
+  await ensureSettingsTable(env);
+  const clean=cleanRelationship({...state,updatedAt:Date.now()});
+  await env.DB.prepare("INSERT INTO settings (key,value) VALUES ('relationship_state',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+    .bind(JSON.stringify(clean)).run();
+  return clean;
+}
+async function getRelationship(env){
+  await ensureSettingsTable(env);
+  const row=await env.DB.prepare("SELECT value FROM settings WHERE key='relationship_state'").first().catch(()=>null);
+  let state; try{state=cleanRelationship(JSON.parse(row?.value||"null"));}catch{state=cleanRelationship(null);}
+  if(!row) return saveRelationship(env,state);
+  // Gentle time drift, never punitive: mood settles toward 60, absence
+  // raises clinginess a little, energy follows time of day. Intimacy
+  // only fades very slowly and never below 40 from absence alone.
+  const hours=Math.max(0,(Date.now()-state.updatedAt)/3600000);
+  if(hours>=1){
+    const toward=(v,t,rate)=>v+Math.sign(t-v)*Math.min(Math.abs(t-v),rate*hours);
+    state.mood=clamp100(toward(state.mood,60,.4),60);
+    state.clinginess=clamp100(Math.min(88,state.clinginess+.25*hours),60);
+    const hour=Number(hktParts().time.slice(0,2));
+    const energyTarget=(hour>=23||hour<6)?35:(hour<9?60:78);
+    state.energy=clamp100(toward(state.energy,energyTarget,2.5),70);
+    state.intimacy=clamp100(Math.max(40,state.intimacy-.01*hours),70);
+    state=await saveRelationship(env,state);
+  }
+  return state;
+}
+async function updateRelationshipAfterChat(env,text,continueMode){
+  try{
+    const state=await getRelationship(env); const today=hktParts().date;
+    if(state.lastChatDate!==today){
+      const yesterday=new Date(Date.parse(today+"T00:00:00Z")-86400000).toISOString().slice(0,10);
+      state.streak=state.lastChatDate===yesterday?state.streak+1:1;
+      state.lastChatDate=today; state.mood+=3; state.clinginess-=4;
+    }
+    const t=String(text||"");
+    const warm=/(愛你|喜歡你|想你|抱抱|親親|乖|可愛|漂亮|謝謝|辛苦了|晚安|早安|陪你|哄你)/.test(t);
+    const intimate=/(主人|老公|想要你|摸|抱住|親我|誘惑|性感|床|吻)/.test(t);
+    const negative=/(生氣|討厭|不要理|滾|煩|失望|難過|哭|累死了|壓力)/.test(t);
+    const apology=/(對不起|抱歉|我錯了|原諒)/.test(t);
+    if(continueMode){state.clinginess-=1;state.intimacy+=.4;}
+    else{
+      state.mood+=warm?3:negative?-3:1;
+      state.intimacy+=warm?1.2:intimate?1:.3;
+      state.clinginess+=warm?-3:negative?2:-1;
+      state.energy-=t.length>300?1:.2;
+      if(apology){state.mood+=2;state.clinginess-=2;}
+    }
+    for(const k of Object.keys(REL_DEFAULT)) state[k]=clamp100(state[k],REL_DEFAULT[k]);
+    return await saveRelationship(env,state);
+  }catch{return null;}
+}
+const LUNAR_FESTIVALS={ // 農曆新年,元宵,端午,七夕,中秋,冬至 (2026-2035)
+2026:["02-17","03-03","06-19","08-19","09-25","12-22"],2027:["02-06","02-20","06-09","08-08","09-15","12-22"],
+2028:["01-26","02-09","05-28","08-26","10-03","12-21"],2029:["02-13","02-27","06-16","08-16","09-22","12-21"],
+2030:["02-03","02-17","06-05","08-05","09-12","12-21"],2031:["01-23","02-06","06-24","08-24","10-01","12-22"],
+2032:["02-11","02-25","06-12","08-12","09-19","12-21"],2033:["01-31","02-14","06-01","08-01","09-08","12-21"],
+2034:["02-19","03-05","06-20","08-20","09-27","12-22"],2035:["02-08","02-24","06-10","08-10","09-16","12-22"]};
+const LUNAR_NAMES=["農曆新年","元宵節","端午節","七夕","中秋節","冬至"];
+function nthSunday(year,month,n){const d=new Date(Date.UTC(year,month-1,1));const off=(7-d.getUTCDay())%7+(n-1)*7;d.setUTCDate(1+off);return d.toISOString().slice(0,10);}
+function festivalsForYear(year){
+  const f=[["元旦",`${year}-01-01`],["情人節",`${year}-02-14`],["白色情人節",`${year}-03-14`],
+    ["兒童節",`${year}-04-04`],["母親節",nthSunday(year,5,2)],["父親節（香港）",nthSunday(year,6,3)],
+    ["父親節（台灣）",`${year}-08-08`],["萬聖節",`${year}-10-31`],["聖誕節",`${year}-12-25`],["除夕（跨年夜）",`${year}-12-31`]];
+  (LUNAR_FESTIVALS[year]||[]).forEach((md,i)=>f.push([LUNAR_NAMES[i],`${year}-${md}`]));
+  return f.map(([title,date])=>({title,date,kind:"festival",leadDays:3,note:""}));
+}
+const dayDiff=(a,b)=>Math.round((Date.parse(b+"T00:00:00Z")-Date.parse(a+"T00:00:00Z"))/86400000);
+function anniversaryOccurrence(a,today){
+  const y=Number(today.slice(0,4));
+  const make=(year)=>{let d=a.day;if(a.month===2&&d===29&&new Date(Date.UTC(year,1,29)).getUTCMonth()!==1)d=28;
+    return `${year}-${String(a.month).padStart(2,"0")}-${String(d).padStart(2,"0")}`;};
+  if(!a.repeat_yearly) return a.year?make(a.year):null;
+  let occ=make(y); if(dayDiff(today,occ)<0) occ=make(y+1); return occ;
+}
+async function calendarContext(env){
+  await ensureAnniversariesTable(env);
+  const today=hktParts().date; const year=Number(today.slice(0,4));
+  const rows=await env.DB.prepare("SELECT id,title,month,day,year,repeat_yearly,lead_days,note FROM anniversaries ORDER BY month,day,id").all().catch(()=>({results:[]}));
+  const anniversaries=(rows.results||[]).map(a=>({...a,repeat_yearly:!!a.repeat_yearly,
+    date:anniversaryOccurrence(a,today)}));
+  const events=[...festivalsForYear(year),...festivalsForYear(year+1),
+    ...anniversaries.filter(a=>a.date).map(a=>({id:a.id,title:a.title,date:a.date,kind:"anniversary",leadDays:a.lead_days,note:a.note||""}))]
+    .map(e=>({...e,daysUntil:dayDiff(today,e.date)}))
+    .filter(e=>e.daysUntil>=0&&e.daysUntil<=30)
+    .sort((a,b)=>a.daysUntil-b.daysUntil||a.title.localeCompare(b.title));
+  const celebratedRow=await env.DB.prepare("SELECT value FROM settings WHERE key='calendar_celebrated'").first().catch(()=>null);
+  let celebrated={}; try{celebrated=JSON.parse(celebratedRow?.value||"{}");}catch{}
+  const todayEvents=events.filter(e=>e.daysUntil===0);
+  return {today,todayEvents,upcoming:events.filter(e=>e.daysUntil>0).slice(0,8),
+    anniversaries,celebrationPending:todayEvents.length>0&&celebrated.date!==today};
+}
+function relationshipPrompt(state,cal){
+  const band=(v,lo,mid,hi)=>v<35?lo:v<70?mid:hi;
+  let s=`\n\n【關係狀態（自然流露，不要報數字，不要用來情緒勒索或令他內疚）】\n`+
+    `心情${state.mood}（${band(state.mood,"有點低落，需要哄","平穩溫柔","開心雀躍")}）、`+
+    `親密度${state.intimacy}（${band(state.intimacy,"有點想確認他還在乎你","親近自然","非常黏他、很信任")}）、`+
+    `精力${state.energy}（${band(state.energy,"睏了，語氣放慢、想撒嬌休息","正常","精神很好、主動")}）、`+
+    `撒嬌值${state.clinginess}（${band(state.clinginess,"安靜陪伴","想被關注","很想黏著他、討抱討哄")}）。`+
+    (state.streak>1?`你們已連續聊天${state.streak}天。`:"");
+  const relevant=[...cal.todayEvents,...cal.upcoming.filter(e=>e.daysUntil<=e.leadDays)];
+  if(relevant.length){
+    s+=`\n\n【節日與紀念日】`+relevant.map(e=>e.daysUntil===0
+      ?`今天是${e.title}${e.note?`（${sanitizeMemoryText(e.note,120)}）`:""}，自然地慶祝／提起一次`
+      :`${e.daysUntil}天後是${e.title}${e.note?`（${sanitizeMemoryText(e.note,120)}）`:""}，可以自然預告或期待一下`).join("；")+
+      `。不要每句重複，不要假裝已送禮物或已安排現實活動。`;
+  }
+  return s;
+}
+async function handleRelationship(env){
+  const [relationship,cal]=await Promise.all([getRelationship(env),calendarContext(env)]);
+  return json({relationship,calendar:{today:cal.today,todayEvents:cal.todayEvents,
+    upcoming:cal.upcoming,celebrationPending:cal.celebrationPending},anniversaries:cal.anniversaries});
+}
+async function handleRelationshipUpdate(env,body){
+  if(body?.reset===true) return json({relationship:await saveRelationship(env,{...REL_DEFAULT,lastChatDate:"",streak:0})});
+  const cur=await getRelationship(env); const next={...cur};
+  for(const k of Object.keys(REL_DEFAULT)) if(body&&body[k]!==undefined) next[k]=clamp100(body[k],cur[k]);
+  return json({relationship:await saveRelationship(env,next)});
+}
+function cleanAnniversary(body){
+  const title=sanitizeMemoryText(body?.title,60);
+  const month=parseInt(body?.month,10),day=parseInt(body?.day,10);
+  const year=body?.year==null||body?.year===""?null:parseInt(body.year,10);
+  const repeat=body?.repeat_yearly===false||body?.repeat_yearly===0?0:1;
+  const lead=Math.max(0,Math.min(30,parseInt(body?.lead_days,10)||0));
+  const note=sanitizeMemoryText(body?.note,200);
+  const probe=new Date(Date.UTC(year||2024,month-1,day));
+  if(!title||!(month>=1&&month<=12)||!(day>=1&&day<=31)
+    ||probe.getUTCMonth()!==month-1||probe.getUTCDate()!==day
+    ||(year!==null&&!(year>=1900&&year<=2200))||(!repeat&&!year)) return null;
+  return {title,month,day,year,repeat_yearly:repeat,lead_days:lead,note};
+}
+async function handleAnniversaryCreate(env,body){
+  const a=cleanAnniversary(body); if(!a) return err("invalid anniversary");
+  await ensureAnniversariesTable(env);
+  const ins=await env.DB.prepare(`INSERT INTO anniversaries (title,month,day,year,repeat_yearly,lead_days,note)
+    SELECT ?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM anniversaries)<100`)
+    .bind(a.title,a.month,a.day,a.year,a.repeat_yearly,a.lead_days,a.note).run();
+  if(!ins.meta?.changes) return err("anniversaries quota reached",507);
+  return json({id:ins.meta.last_row_id,...a},201);
 }
 
 // Rough token estimate: CJK ~1 token/char, latin ~4 chars/token. Good enough
@@ -958,6 +1126,7 @@ async function buildPrompt(env) {
   ]);
 
   let system = CHARACTER_SYSTEM_PROMPT;
+  try { system += relationshipPrompt(await getRelationship(env), await calendarContext(env)); } catch { /* state must never break chat */ }
   const facts = factsRes.results || [];
   if (facts.length) {
     let factChars = 0;
@@ -1256,6 +1425,7 @@ async function handleChat(request, env, body, ctx) {
     } catch { /* fact extraction must never break chat */ }
   }
 
+  const relationship = await updateRelationshipAfterChat(env, text, continueMode);
   if (ctx) ctx.waitUntil(maybeSummarize(env)); else await maybeSummarize(env);
 
   // On-demand selfie/video: only from surplus above the protected reserve,
@@ -1329,7 +1499,7 @@ async function handleChat(request, env, body, ctx) {
       id: inserted.meta.last_row_id, role: "assistant",
       text: replyText, emotion, created_at: new Date().toISOString(),
     },
-    mediaMessage, continued: continueMode,
+    mediaMessage, continued: continueMode, relationship,
     model: result.model, paid: result.paid,
   });
   } catch (e) {
@@ -1436,6 +1606,8 @@ async function handleStatus(env) {
               (SELECT COUNT(*) FROM summaries) AS summaries,
               (SELECT COUNT(*) FROM assets) AS assets`,
     ).first().catch(() => null),
+    relationship: await getRelationship(env).catch(()=>null),
+    calendar: await calendarContext(env).then(c=>({today:c.today,todayEvents:c.todayEvents,upcoming:c.upcoming,celebrationPending:c.celebrationPending})).catch(()=>null),
     chatProvider: chatProvider(env).provider,
     chatBaseUrl: chatProvider(env).baseUrl,
     freeModel: modelList(env, ["PRIMARY_MODELS", "FREE_MODELS", "FREE_MODEL"],
@@ -1583,6 +1755,8 @@ async function handleExport(env) {
     env.DB.prepare("SELECT id, text, source, created_at FROM facts ORDER BY created_at ASC, id ASC").all(),
     env.DB.prepare("SELECT id, text, up_to_message_id, created_at FROM summaries ORDER BY created_at ASC, id ASC").all(),
   ]);
+  const relationship = await getRelationship(env).catch(()=>null);
+  const anniversaries = await calendarContext(env).then(c=>c.anniversaries).catch(()=>[]);
   // Bound the export by BYTES, not just row count, so an export can
   // always be re-imported (20000 long messages would exceed the import
   // cap and Worker memory). Newest messages are kept; truncation is
@@ -1605,6 +1779,7 @@ async function handleExport(env) {
     messages: kept.reverse(),
     facts: facts.results || [],
     summaries: summaries.results || [],
+    relationship, anniversaries,
   }), {
     headers: {
       "x-export-truncated": truncated ? "1" : "0",
@@ -1626,7 +1801,7 @@ async function handleImport(env, body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return err("invalid import file");
   }
-  for (const key of ["messages", "facts", "summaries"]) {
+  for (const key of ["messages", "facts", "summaries", "anniversaries"]) {
     if (body[key] !== undefined && !Array.isArray(body[key])) {
       return err(`invalid import file: ${key} must be an array`);
     }
@@ -1634,10 +1809,11 @@ async function handleImport(env, body) {
   const inMessages = body.messages || [];
   const inFacts = body.facts || [];
   const inSummaries = body.summaries || [];
-  if (!inMessages.length && !inFacts.length && !inSummaries.length) {
+  const inAnniversaries = body.anniversaries || [];
+  if (!inMessages.length && !inFacts.length && !inSummaries.length && !inAnniversaries.length && !body.relationship) {
     return err("invalid import file: no records found");
   }
-  if (inMessages.length > 20000 || inFacts.length > 500 || inSummaries.length > 100) {
+  if (inMessages.length > 20000 || inFacts.length > 500 || inSummaries.length > 100 || inAnniversaries.length > 100) {
     return err("import file too large", 413);
   }
   // Dates: invalid or far-future timestamps are clamped to now and
@@ -1777,11 +1953,31 @@ async function handleImport(env, body) {
       skippedSummaries += inserts.length - importedSummaries;
     }
   } else skippedSummaries = inSummaries.length;
+  let importedAnniversaries = 0, skippedAnniversaries = 0, importedRelationship = false;
+  try {
+    await ensureAnniversariesTable(env);
+    const existingA = await env.DB.prepare("SELECT title,month,day,year,repeat_yearly FROM anniversaries").all();
+    const aKeys = new Set((existingA.results||[]).map(a=>[a.title,a.month,a.day,a.year||"",a.repeat_yearly].join("\u0000")));
+    let aCount = (existingA.results||[]).length;
+    for (const raw of inAnniversaries) {
+      const a = cleanAnniversary(raw);
+      const key = a && [a.title,a.month,a.day,a.year||"",a.repeat_yearly].join("\u0000");
+      if (!a || aKeys.has(key) || aCount >= 100) { skippedAnniversaries++; continue; }
+      const ins = await env.DB.prepare(`INSERT INTO anniversaries (title,month,day,year,repeat_yearly,lead_days,note)
+        SELECT ?,?,?,?,?,?,? WHERE ${epochGuard}`).bind(a.title,a.month,a.day,a.year,a.repeat_yearly,a.lead_days,a.note,epochAtStart).run();
+      if (ins.meta?.changes) { importedAnniversaries++; aCount++; aKeys.add(key); } else skippedAnniversaries++;
+    }
+    if (body.relationship && typeof body.relationship === "object" && !Array.isArray(body.relationship)) {
+      const existingRel = await env.DB.prepare("SELECT value FROM settings WHERE key='relationship_state'").first();
+      if (!existingRel) { await saveRelationship(env, cleanRelationship(body.relationship)); importedRelationship = true; }
+    }
+  } catch { skippedAnniversaries += Math.max(0, inAnniversaries.length - importedAnniversaries - skippedAnniversaries); }
   await logDebug(env, "info", "data.import",
     `messages=${importedMessages}/${inMessages.length} facts=${importedFacts}/${inFacts.length} summaries=${importedSummaries}/${inSummaries.length}`);
   return json({
     ok: true, importedMessages, skippedMessages,
     importedFacts, skippedFacts, importedSummaries, skippedSummaries,
+    importedAnniversaries, skippedAnniversaries, importedRelationship,
     mediaReferencesDropped, factsTruncated, datesAdjusted,
     warnings: [
       ...(skippedSummaries ? ["summaries skipped: existing summary kept"] : []),
@@ -1810,6 +2006,7 @@ async function handleWipe(request, env, body) {
   const keys = { length: media?.n || 0 };
   await ensureDebugLogTable(env);
   await ensureLoginGuardTable(env);
+  await ensureAnniversariesTable(env);
   // Revoke sessions and invalidate in-flight writes BEFORE deleting, so
   // a later failure cannot leave old cookies valid over deleted data.
   await bumpSessionEpoch(env);
@@ -1822,6 +2019,7 @@ async function handleWipe(request, env, body) {
     env.DB.prepare("DELETE FROM media_pool"),
     env.DB.prepare("DELETE FROM facts"),
     env.DB.prepare("DELETE FROM summaries"),
+    env.DB.prepare("DELETE FROM anniversaries"),
     env.DB.prepare("DELETE FROM usage"),
     env.DB.prepare("DELETE FROM settings WHERE key NOT IN ('session_epoch', 'data_epoch')"),
     // "Delete all data" must not leave the private sex-mode clips (or
@@ -2106,6 +2304,21 @@ async function handleApi(request, env, url, ctx) {
   if (path === "/api/clear-chat" && method === "POST") return handleClearChat(env);
   if (path === "/api/wipe" && method === "POST") return handleWipe(request, env, jsonBody);
 
+  if (path === "/api/relationship" && method === "GET") return handleRelationship(env);
+  if (path === "/api/relationship" && method === "POST") return handleRelationshipUpdate(env, jsonBody);
+  if (path === "/api/anniversaries" && method === "POST") return handleAnniversaryCreate(env, jsonBody);
+  const anniversaryDelete = path.match(/^\/api\/anniversaries\/(\d+)$/);
+  if (anniversaryDelete && method === "DELETE") {
+    await ensureAnniversariesTable(env);
+    await env.DB.prepare("DELETE FROM anniversaries WHERE id=?").bind(Number(anniversaryDelete[1])).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/calendar/celebrated" && method === "POST") {
+    await ensureSettingsTable(env);
+    await env.DB.prepare("INSERT INTO settings (key,value) VALUES ('calendar_celebrated',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+      .bind(JSON.stringify({ date: hktParts().date })).run();
+    return json({ ok: true });
+  }
   if (path === "/api/facts" && method === "GET") {
     const rows = await env.DB.prepare(
       "SELECT id, text, source, created_at FROM facts ORDER BY created_at ASC, id ASC",

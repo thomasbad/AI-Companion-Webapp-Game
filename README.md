@@ -43,6 +43,12 @@ mode examples of what the app looks like on your phone:
   self-talk, `/clear` to wipe the conversation, and a magic-wand button
   beside Send — tap it instead of typing and your companion continues
   from context, saying more and taking further actions.
+- Relationship state (mood, intimacy, energy, clinginess) that drifts
+  gently with conversation and time, is visible and adjustable in
+  Settings, and colours replies without guilt-tripping; plus a
+  festival & anniversary calendar (built-in Taiwan/Hong Kong/international
+  and lunar festivals to 2035, your own yearly anniversaries with lead
+  reminders) the companion naturally celebrates.
 - Daily outfit rotation (random each day, change-outfit button), optional
   daily selfie and twice-weekly video deliveries from a media pool.
 - **Emotional Support mode or Secret Lover mode — you choose at install
@@ -111,6 +117,10 @@ OpenAI 相容供應商）。你的伴侶——名稱、性格、外貌、語言�
   `*動作*` 描寫、點擊／擁抱互動、自言自語、可輸入 `/clear` 清除對話，
   以及傳送按鈕旁的魔法棒按鈕——無須打字，點擊後伴侶會按上文下理自行
   延續對話並作出更多後續動作。
+- 關係狀態（心情、親密度、精力、撒嬌值）隨對話與時間溫和變化，可在設定
+  查看與調整，影響回覆語氣但不會情緒勒索；另有節日與紀念日系統
+  （內置台灣／香港／國際及至 2035 年的農曆節日，可自訂每年紀念日與
+  提前提醒），伴侶會自然地慶祝與提起。
 - 每日隨機更換服裝（附換衣按鈕），可選由媒體池派送每日自拍與每週兩段影片。
 - **安裝時選擇情感支援模式或秘密情人模式。** 情感支援模式會隱藏右側動作
   按鈕、性愛模式與回想模式。秘密情人模式（只限成人）提供露骨對話（免費模型優先

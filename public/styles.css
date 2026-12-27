@@ -362,3 +362,10 @@ input:focus, textarea:focus { border-color: var(--pink); }
 .memory-page .drawer-head { gap: .8rem; margin-bottom: 1rem; }
 .memory-page .drawer-head h2 { flex: 1; text-align: center; font-size: 1.15rem; }
 .memory-add-row { position: sticky; bottom: 0; padding: .8rem 0 .2rem; background: rgba(34,16,31,.98); }
+
+.relationship-box{display:flex;flex-direction:column;gap:.55rem}
+.rel-row{display:grid;grid-template-columns:4.2rem 1fr 2.2rem;align-items:center;gap:.5rem;font-size:.92rem}
+.rel-row input[type=range]{width:100%;accent-color:var(--pink)}
+.anniversary-form{display:flex;flex-direction:column;gap:.5rem;margin-top:.7rem}
+.anniversary-form input[type=text],.anniversary-form input[type=date],.anniversary-form input[type=number]{min-width:0}
+.check-row{display:flex;align-items:center;gap:.45rem;font-size:.92rem}

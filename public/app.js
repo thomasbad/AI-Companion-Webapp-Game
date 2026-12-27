@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v109";
+const APP_VERSION = "v110";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -1370,6 +1370,7 @@ async function loadHistoryInner() {
   badge.textContent = data.unread;
   badge.classList.toggle("hidden", !data.unread);
   scrollToBottom();
+  loadRelationship(true).catch(()=>{});
   const shownUnreadIds = data.messages
     .filter((m) => m.delivery && !m.delivery.seen).map((m) => m.id);
   // Queue EVERY unread delivery media (oldest first, including ones in
@@ -1580,6 +1581,7 @@ async function sendMessage(text, clientId, continueMode = false) {
     setEmotion(emo);
     lastReplyAt = Date.now(); sayLine(data.reply.text || ""); detectSexMode(continueMode ? "" : text,data.reply.text||""); if (hasAction(data.reply.text)) reactToAction();
     sceneEl.classList.remove("bounce"); void sceneEl.offsetWidth; sceneEl.classList.add("bounce");
+    if (data.relationship) renderRelationship(data.relationship);
     if (data.mediaMessage) { renderMessage(data.mediaMessage); queuePolaroid(data.mediaMessage); }
     scrollToBottom();
   } catch (e) {
@@ -1729,10 +1731,83 @@ $("toast-retry").addEventListener("click", async () => {
 });
 
 /* ---------- settings ---------- */
+
+/* ---------- relationship state + festival/anniversary calendar ---------- */
+const REL_FIELDS=[["mood","心情"],["intimacy","親密度"],["energy","精力"],["clinginess","撒嬌值"]];
+let relationshipState=null, relationshipSaveTimer=null;
+function renderRelationship(state){
+  if(!state) return; relationshipState=state;
+  const box=$("relationship-box"); if(!box) return; box.classList.remove("muted"); box.innerHTML="";
+  for(const [key,label] of REL_FIELDS){
+    const row=document.createElement("label"); row.className="rel-row";
+    const name=document.createElement("span"); name.textContent=label;
+    const slider=document.createElement("input"); slider.type="range"; slider.min="0"; slider.max="100";
+    slider.value=state[key]; slider.dataset.relKey=key; slider.setAttribute("aria-label",label);
+    const val=document.createElement("span"); val.textContent=state[key];
+    slider.addEventListener("input",()=>{val.textContent=slider.value;
+      clearTimeout(relationshipSaveTimer);
+      relationshipSaveTimer=setTimeout(async()=>{
+        const payload={}; document.querySelectorAll("[data-rel-key]").forEach(el=>payload[el.dataset.relKey]=Number(el.value));
+        try{const r=await api("/api/relationship",{method:"POST",body:JSON.stringify(payload)}); relationshipState=r.relationship;}
+        catch{toast("關係狀態儲存不了。",false);}
+      },450);});
+    row.append(name,slider,val); box.appendChild(row);
+  }
+  if(state.streak>1){const s=document.createElement("div");s.className="muted";
+    s.textContent=`連續聊天 ${state.streak} 天`;box.appendChild(s);}
+}
+function renderCalendar(data){
+  const box=$("calendar-box"); if(!box||!data?.calendar) return; box.classList.remove("muted"); box.innerHTML="";
+  const lines=[];
+  for(const e of data.calendar.todayEvents||[]) lines.push(`今天：${e.title}${e.note?`（${e.note}）`:""}`);
+  for(const e of (data.calendar.upcoming||[]).slice(0,5)) lines.push(`${e.daysUntil} 天後（${e.date}）：${e.title}`);
+  if(!lines.length) lines.push("未來 30 天沒有節日或紀念日。");
+  lines.forEach((line,i)=>{if(i)box.appendChild(document.createElement("br"));box.appendChild(document.createTextNode(line));});
+  const list=$("anniversaries-list"); list.innerHTML="";
+  for(const a of data.anniversaries||[]){
+    const li=document.createElement("li"); const span=document.createElement("span");
+    span.textContent=`${a.title} · ${a.date||`${a.month}/${a.day}`}${a.repeat_yearly?" · 每年":""} · 提前 ${a.lead_days} 天${a.note?` · ${a.note}`:""}`;
+    const del=document.createElement("button"); del.className="del"; del.textContent="✕"; del.setAttribute("aria-label","刪除紀念日");
+    del.addEventListener("click",async()=>{await api(`/api/anniversaries/${a.id}`,{method:"DELETE"}).catch(()=>{});loadRelationship();});
+    li.append(span,del);list.appendChild(li);
+  }
+}
+async function loadRelationship(celebrate=false){
+  const gen=authGeneration;
+  try{
+    const data=await api("/api/relationship"); if(gen!==authGeneration) return data;
+    renderRelationship(data.relationship); renderCalendar(data);
+    if(celebrate&&data.calendar?.celebrationPending&&(data.calendar.todayEvents||[]).length){
+      const titles=data.calendar.todayEvents.map(e=>e.title).join("、");
+      toast(`今天是${titles}，記得陪陪她喔。`,false);
+      api("/api/calendar/celebrated",{method:"POST",body:"{}"}).catch(()=>{});
+    }
+    return data;
+  }catch{const b=$("relationship-box");if(b)b.textContent="載入不了關係狀態。";return null;}
+}
+$("relationship-reset")?.addEventListener("click",async()=>{
+  if(!confirm("重設心情、親密度、精力和撒嬌值？")) return;
+  try{const r=await api("/api/relationship",{method:"POST",body:JSON.stringify({reset:true})});
+    renderRelationship(r.relationship);toast("關係狀態已重設。",false);}
+  catch{toast("重設不了，再試一次吧。",false);}
+});
+$("anniversary-add")?.addEventListener("click",async()=>{
+  const title=$("anniversary-title").value.trim(); const date=$("anniversary-date").value;
+  if(!title||!date){toast("請填紀念日名稱和日期。",false);return;}
+  const [year,month,day]=date.split("-").map(Number);
+  try{
+    await api("/api/anniversaries",{method:"POST",body:JSON.stringify({title,month,day,year,
+      repeat_yearly:$("anniversary-repeat").checked,lead_days:Number($("anniversary-lead").value)||0,
+      note:$("anniversary-note").value.trim()})});
+    $("anniversary-title").value="";$("anniversary-note").value="";
+    toast("紀念日加入了，她會記住的。",false);loadRelationship();
+  }catch{toast("加入不了，請檢查名稱和日期。",false);}
+});
+
 function openDrawer() {
   $("drawer").classList.remove("hidden");
   $("drawer-backdrop").classList.remove("hidden");
-  loadStatus();
+  loadStatus(); loadRelationship();
 }
 function closeDrawer() {
   $("drawer").classList.add("hidden");
@@ -1878,7 +1953,7 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js?v=109", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v109"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v110"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
       try { sessionStorage.setItem("companion-sw-v109", "1"); } catch (e) {}
