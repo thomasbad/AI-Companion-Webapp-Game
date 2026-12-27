@@ -99,8 +99,14 @@ do not re-run it on an already-configured copy.
 Both installation routes (AI agent or manual) may choose any provider.
 The program supports:
 
-- **`openrouter` (default)**: free-model-first routing, with daily /
-  monthly caps on the paid fallback; summaries never use the paid fallback (with a paid primary model they still bill as ordinary primary calls).
+- **`openrouter` (default if you do not know how to choose)**:
+  daily Particle free -> Venice Uncensored free -> other free models ->
+  paid Venice; intimate Venice free -> Nemotron Ultra free -> paid Venice
+  -> Cydonia. Intimate affinity lasts 30 minutes unless you explicitly
+  return to daily chat. Each attempt gets about 12 seconds, the whole
+  reply about 35 seconds; HTTP 429 cools a model down for 10 minutes.
+  Summaries are free-only; paid caps default to 10/day and 100/month.
+  Set a low OpenRouter key limit such as US$1 to preserve credit.
 - **`openai-compatible`**: any provider exposing an OpenAI-compatible
   `POST {base_url}/chat/completions` endpoint.
 

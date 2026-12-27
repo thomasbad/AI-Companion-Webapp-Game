@@ -68,10 +68,17 @@ In the user's language, explain:
 - Hosting uses the user's Cloudflare Workers + D1 free tier: normally
   **US$0 at personal scale**; no payment method should be needed.
 - Chat provider is their choice (Step 2, question 12a):
-  - **OpenRouter (default):** free models first, optional capped paid
-    fallback. A one-time US$10 credit purchase permanently raises the
-    free-model limit to 1,000 requests/day. Offer it; never require it.
-    Configure free-first so the credit is preserved.
+  - **OpenRouter (default when the user does not know how to choose):**
+    daily Particle free -> Venice Uncensored free -> other free models ->
+    paid Venice; intimate Venice free -> Nemotron Ultra free -> paid
+    Venice -> Cydonia. Intimate affinity lasts 30 minutes unless the user
+    explicitly returns to daily chat. Each attempt gets about 12 seconds,
+    the whole reply about 35 seconds; HTTP 429 cools a model down for
+    10 minutes. Summaries are free-only and paid caps default to
+    10/day and 100/month. A one-time US$10 credit purchase permanently
+    raises the free-model limit to 1,000 requests/day. Offer it; never
+    require it. Configure free-first so the credit is preserved, and
+    suggest a low key limit such as US$1.
   - **Another OpenAI-compatible provider:** a paid primary model charges
     per reply, including summaries; caps bound only the fallback list.
     Secret Lover mode requires provider/model terms that allow explicit
@@ -169,7 +176,8 @@ to the user.
     Sex mode needs video generation and has 22 modes.
 12. PIN: the user chooses a 4–8 digit PIN and types it into the secret
     prompt in Step 7. Do not store it in config or chat.
-12a. **Chat provider — ask explicitly; do not assume OpenRouter.**
+12a. **Chat provider — ask explicitly; if the user does not know, use
+    the OpenRouter default routing above and say so.**
     - OpenRouter, or another provider with an OpenAI-compatible
       `POST {base_url}/chat/completions` API, such as OpenAI, Groq,
       DeepSeek, Together, Mistral, xAI, Gemini's OpenAI-compatible
@@ -645,13 +653,16 @@ only tell the user it exists and how to use it.
 
 ## Chat routing
 
-- Ordinary OpenRouter chat tries Particle first for speed. Particle refuses
-  explicit content, and a refusal in the user's language must be detected;
-  otherwise it is shown as a normal reply and routing stops.
-- Explicit turns try permissive free models first: Nemotron Ultra,
-  Nemotron Lightning, Flint, then `openrouter/free` twice because its pick
-  is random. Then capped paid fallback: Dolphin Venice, then Cydonia
-  (default caps 50/day, 500/month). Summaries never spend paid credit.
+- Default OpenRouter routing: daily Particle free -> Venice Uncensored
+  free -> other free models -> paid Venice. Intimate turns use Venice
+  free -> Nemotron Ultra free -> paid Venice -> Cydonia, with 30-minute
+  session affinity until an explicit return to daily chat or timeout.
+  Refusals, empty replies and severe quality/language/format failures move
+  to the next model. Each attempt gets about 12 seconds, the whole reply
+  about 35 seconds; HTTP 429 cools that model down for 10 minutes.
+  Summaries never spend paid credit. Paid caps default to 10/day and
+  100/month. Debug metrics record route/model/latency/length/outcome only,
+  never chat content.
 - A US$0 per-key OpenRouter limit blocks paid models. Surface that error;
   do not present it as a companion refusal.
 

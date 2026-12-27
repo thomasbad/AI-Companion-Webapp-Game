@@ -61,8 +61,9 @@ if chat_provider == "openai-compatible":
     assert _primary_cfg and str(_primary_cfg).strip(), \
         "primary_models required for openai-compatible provider (OpenRouter defaults do not apply)"
 primary_models = _primary_cfg or \
-    "particle-ai/particle-1:free,openrouter/free,google/gemma-4-26b-a4b-it:free,z-ai/glm-5.3:free,nvidia/nemotron-3.5-lightning:free"
-nsfw_models = cfg.get("nsfw_models") or cfg.get("nsfw_free_models") or primary_models
+    "particle-ai/particle-1:free,venice/uncensored:free,google/gemma-4-26b-a4b-it:free,z-ai/glm-5.3:free,nvidia/nemotron-3.5-lightning:free"
+nsfw_models = cfg.get("nsfw_models") or cfg.get("nsfw_free_models") or (
+    "venice/uncensored:free,nvidia/nemotron-3-ultra-550b-a55b:free" if chat_provider == "openrouter" else primary_models)
 if cfg.get("fallback_models") is not None:
     assert isinstance(cfg["fallback_models"], str), \
         "fallback_models must be a comma-separated string (\"\" = no paid fallback), not a list"
@@ -73,7 +74,7 @@ else:
     # An explicitly empty legacy slot disables that model; only an absent
     # key gets the default (empty must never resurrect a paid fallback).
     fallback_models = ",".join(filter(None, [
-        cfg["fallback_model"] if "fallback_model" in cfg else "cognitivecomputations/dolphin-mistral-24b-venice-edition",
+        cfg["fallback_model"] if "fallback_model" in cfg else "venice/uncensored",
         cfg["fallback_model_2"] if "fallback_model_2" in cfg else "thedrummer/cydonia-24b-v4.1"]))
 assert isinstance(primary_models, str) and any(m.strip() for m in primary_models.split(",")), \
     "primary_models must list at least one model"
@@ -81,7 +82,7 @@ assert isinstance(nsfw_models, str) and any(m.strip() for m in nsfw_models.split
     "nsfw_models must list at least one model"
 assert isinstance(fallback_models, str), "fallback_models must be a comma-separated string"
 if chat_provider == "openai-compatible":
-    _or_defaults = ("cognitivecomputations/dolphin-mistral-24b-venice-edition", "thedrummer/cydonia-24b-v4.1")
+    _or_defaults = ("venice/uncensored", "thedrummer/cydonia-24b-v4.1")
     for _label, _models in (("primary_models", primary_models), ("nsfw_models", nsfw_models),
                             ("fallback_models", fallback_models)):
         assert ":free" not in _models and "openrouter/" not in _models and \
@@ -665,13 +666,14 @@ FREE_MODELS = {json.dumps(primary_models)}
 NSFW_FREE_MODELS = {json.dumps(nsfw_models)}
 FALLBACK_MODEL = {json.dumps(fallback_models.split(',')[0])}
 FALLBACK_MODEL_2 = {json.dumps(fallback_models.split(',')[1] if ',' in fallback_models else '')}
-PAID_DAILY_CAP = "{cfg.get('paid_daily_cap', 50)}"
-PAID_MONTHLY_CAP = "{cfg.get('paid_monthly_cap', 500)}"
+PAID_DAILY_CAP = "{cfg.get('paid_daily_cap', 10)}"
+PAID_MONTHLY_CAP = "{cfg.get('paid_monthly_cap', 100)}"
 SELFIE_TIME = {json.dumps(cfg.get('selfie_time', '22:00'))}
 VIDEO_DAYS = {json.dumps(cfg.get('video_days', '3,6'))}
 DAILY_SELFIE_ENABLED = {json.dumps("0" if cfg.get('daily_selfie_enabled') is False else "1")}
 WEEKLY_VIDEO_ENABLED = {json.dumps("0" if cfg.get('weekly_video_enabled') is False else "1")}
 SFW_PAID_FALLBACK = {json.dumps("1" if cfg.get('sfw_paid_fallback') else "0")}
+DIALOGUE_LANGUAGE = {json.dumps(str(cfg.get("lang_tag") or cfg.get("dialogue_language") or ""))}
 HOLIDAY_REGION = {json.dumps(_region)}
 HOLIDAY_PROFILES = {json.dumps(",".join(_profiles))}
 RELIGIOUS_HOLIDAY_MODE = {json.dumps(_religious_mode)}

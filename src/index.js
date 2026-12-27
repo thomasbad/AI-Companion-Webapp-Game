@@ -20,7 +20,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 //   compatible endpoint, a self-hosted gateway, ...). The API key secret
 //   is CHAT_API_KEY (OPENROUTER_API_KEY is still accepted as a fallback
 //   so existing installations keep working unchanged).
-const WORKER_VERSION = "v115";
+const WORKER_VERSION = "v116";
 // Bounded debug log (ring buffer in D1): at most 300 rows, each detail
 // truncated to 500 chars, so the table stays under ~200KB forever.
 // Never log chat text, PINs, tokens, or API keys.
@@ -1447,133 +1447,164 @@ async function recordUsage(env, hkt, model, paid, usage) {
     usage?.prompt_tokens ?? null, usage?.completion_tokens ?? null).run();
 }
 
-// Routing (preserve purchased credit):
-// - Ordinary chat: Particle first (fast, good Cantonese), then other free
-//   models; paid fallback only on refusal/empty/error.
-// - Explicit NSFW turns: restore the pre-update free route first — known-good
-//   permissive free models, then openrouter/free (random pick, retried) —
-//   and use the cheap paid fallback only if all free attempts fail.
-//   Venice Dolphin 24B is ~US$0.10/US$0.45 per 1M tokens, so a reply costs
-//   roughly US$0.0004; caps 50/day + 500/month bound spend near US$0.20/month.
-// - Summaries never spend paid credit (opts.allowPaid === false).
+// Default routing when the user does not know how to choose a provider/model
+// (OpenRouter): daily Particle free -> Venice free -> other free models ->
+// paid Venice; intimate Venice free -> Nemotron Ultra free -> paid Venice ->
+// Cydonia. Intimate affinity lasts 30 minutes unless the user explicitly
+// returns to daily chat. Each attempt gets ~12s, the whole reply ~35s;
+// HTTP 429 cools that model down for 10 minutes. Summaries are free-only.
+// Metrics are model/route/latency/length/outcome only, never chat content.
+const DEFAULT_DAILY_FREE_MODELS = [
+  "particle-ai/particle-1:free", "venice/uncensored:free",
+  "google/gemma-4-26b-a4b-it:free", "z-ai/glm-5.3:free",
+  "nvidia/nemotron-3.5-lightning:free",
+];
+const DEFAULT_INTIMATE_FREE_MODELS = [
+  "venice/uncensored:free", "nvidia/nemotron-3-ultra-550b-a55b:free",
+];
+const DEFAULT_PAID_MODELS = ["venice/uncensored", "thedrummer/cydonia-24b-v4.1"];
+const ROUTING_AFFINITY_MS = 30 * 60 * 1000;
+const ROUTING_COOLDOWN_MS = 10 * 60 * 1000;
+const EXPLICIT_DAILY_EXIT = /(轉返日常|轉回日常|返去日常|回到日常|聊日常|傾日常|日常模式|唔好再(做|繼續|講)|不要再(做|繼續|講)|停低|停下|停止親密|退出(性愛|親密)|結束(性愛|親密)|exit (sex|intimate) mode|stop (sex|intimate)|back to (daily|normal) chat|normal chat please)/i;
+
+function replyQualityIssue(env, text) {
+  const t = String(text || "").trim();
+  if (!t || !hasReplyContent(t)) return "empty";
+  if (looksLikeRefusal(t)) return "refusal";
+  if (t.length > 7500) return "too_long";
+  const actionMarks = (t.replace(/\*\*/g, "").match(/\*/g) || []).length;
+  if (actionMarks % 2 === 1 && actionMarks >= 3) return "action_format";
+  const lang = String(env.DIALOGUE_LANGUAGE || env.LANG_TAG || "").toLowerCase();
+  if (/^(zh-hant|zh-tw|taiwan|繁體|台灣)/.test(lang)) {
+    const simplified = (t.match(/[们这个为与对时过爱亲脸头发身体这么那么觉得错远开关闭]/g) || []).length;
+    const cantonese = (t.match(/[唔嘅咗喺冇佢哋㗎喎啫]/g) || []).length;
+    if (simplified >= 8 || cantonese >= 6) return "language_drift";
+  }
+  return null;
+}
+
+async function routingAffinityActive(env) {
+  const s = await getSettingJson(env, "routing_session", null).catch(() => null);
+  return !!(s && s.mode === "intimate" && Date.now() - Number(s.updatedAt || 0) < ROUTING_AFFINITY_MS);
+}
+async function setRoutingAffinity(env, intimate) {
+  await setSettingJson(env, "routing_session",
+    intimate ? { mode: "intimate", updatedAt: Date.now() } : { mode: "daily", updatedAt: Date.now() })
+    .catch(() => {});
+}
+async function modelCooldowns(env) {
+  const raw = await getSettingJson(env, "model_cooldowns", {}).catch(() => ({}));
+  const now = Date.now(); const out = {};
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const [model, until] of Object.entries(raw)) {
+      if (Number(until) > now) out[String(model).slice(0, 128)] = Number(until);
+    }
+  }
+  return out;
+}
+async function coolDownModel(env, model, cooldowns) {
+  cooldowns[model] = Date.now() + ROUTING_COOLDOWN_MS;
+  await setSettingJson(env, "model_cooldowns", cooldowns).catch(() => {});
+}
+
 async function callWithRouting(env, messages, maxTokens = 500, opts = {}) {
-  const deadline = Date.now() + 180000;
+  const deadline = Date.now() + 35000;
   const hkt = hktParts();
-  const freeModels = modelList(env, ["PRIMARY_MODELS", "FREE_MODELS", "FREE_MODEL"],
-    ["particle-ai/particle-1:free", "openrouter/free", "google/gemma-4-26b-a4b-it:free",
-     "z-ai/glm-5.3:free", "nvidia/nemotron-3.5-lightning:free"]);
-  const nsfwFreeModels = modelList(env, ["NSFW_MODELS", "NSFW_FREE_MODELS"],
-    ["nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-lightning:free",
-     "recursive/flint-v1.1:free", "openrouter/free", "openrouter/free"]);
-  // Legacy slots: an explicitly empty slot disables that fallback model.
+  const dailyFree = modelList(env, ["PRIMARY_MODELS", "FREE_MODELS", "FREE_MODEL"],
+    DEFAULT_DAILY_FREE_MODELS);
+  const intimateFree = modelList(env, ["NSFW_MODELS", "NSFW_FREE_MODELS"],
+    DEFAULT_INTIMATE_FREE_MODELS);
   const paidModels = env.FALLBACK_MODELS !== undefined
     ? modelList(env, ["FALLBACK_MODELS"], [])
-    : [env.FALLBACK_MODEL !== undefined ? env.FALLBACK_MODEL
-         : "cognitivecomputations/dolphin-mistral-24b-venice-edition",
-       env.FALLBACK_MODEL_2 !== undefined ? env.FALLBACK_MODEL_2
-         : "thedrummer/cydonia-24b-v4.1"]
+    : [env.FALLBACK_MODEL !== undefined ? env.FALLBACK_MODEL : DEFAULT_PAID_MODELS[0],
+       env.FALLBACK_MODEL_2 !== undefined ? env.FALLBACK_MODEL_2 : DEFAULT_PAID_MODELS[1]]
         .map((m) => String(m).trim()).filter(Boolean);
 
-  async function tryFree(models = freeModels) {
-    let lastError = null;
-    for (const freeModel of models) {
-      const started = Date.now();
-      try {
-        const r = await callChatModel(env, freeModel, messages, maxTokens, deadline);
-        if (r.text && hasReplyContent(r.text) && !looksLikeRefusal(r.text)) {
-          await recordUsage(env, hkt, r.model, false, r.usage).catch(() => {});
-          await logDebug(env, "info", "model.free.ok",
-            `model=${r.model} ms=${Date.now() - started} chars=${r.text.length}`);
-          return { ...r, paid: false };
-        }
-        lastError = new Error(r.text ? "free model refused" : "free model empty reply");
-        await logDebug(env, "warn", r.text ? "model.free.refused" : "model.free.empty",
-          `model=${freeModel} ms=${Date.now() - started}`);
-      } catch (e) {
-        lastError = e;
-        await logDebug(env, "warn", "model.free.error",
-          `model=${freeModel} ms=${Date.now() - started} error=${e.message}`);
-      }
+  const summary = opts.allowPaid === false;
+  let intimate = false;
+  if (!isSfw(env)) {
+    if (summary) intimate = !!opts.preferNsfw;
+    else if (EXPLICIT_DAILY_EXIT.test(String(opts.userText || ""))) {
+      await setRoutingAffinity(env, false);
+    } else {
+      intimate = isNsfwIntent(messages) || await routingAffinityActive(env);
+      if (intimate) await setRoutingAffinity(env, true);
     }
-    throw lastError || new Error("free models unavailable");
   }
+  const route = summary ? (intimate ? "summary-intimate" : "summary-daily")
+    : (intimate ? "intimate" : "daily");
+  const freeModels = intimate ? intimateFree : dailyFree;
+  const paid = summary || (isSfw(env) && !boolVar(env, "SFW_PAID_FALLBACK", false))
+    ? [] : (intimate ? paidModels : paidModels.slice(0, 1));
+  const attempts = [];
+  for (const model of freeModels) attempts.push({ model, paid: false });
+  for (const model of paid) attempts.push({ model, paid: true });
+  const seen = new Set();
+  const queue = attempts.filter((a) => {
+    const key = `${a.paid ? "paid" : "free"}:${a.model}`;
+    if (!a.model || seen.has(key)) return false;
+    seen.add(key); return true;
+  });
+  const cooldowns = await modelCooldowns(env);
+  let lastError = null;
 
-  async function tryPaid() {
-    if (!paidModels.length) throw new Error("no paid fallback configured");
-    let lastError = null;
-    for (const model of paidModels) {
-      // Reserve the attempt atomically BEFORE calling: count check and
-      // insert in one statement, so concurrent chats cannot all pass the
-      // same cap, and refused/error attempts still consume the cap
-      // (they may have been billed). Fail closed if reservation fails.
-      const reserved = await env.DB.prepare(
+  for (const attempt of queue) {
+    if (deadline - Date.now() < 1500) break;
+    if (cooldowns[attempt.model] > Date.now()) {
+      await logDebug(env, "info", "model.cooldown.skip",
+        `route=${route} model=${attempt.model} paid=${attempt.paid}`);
+      continue;
+    }
+    let reserved = null;
+    if (attempt.paid) {
+      reserved = await env.DB.prepare(
         `INSERT INTO usage (date_hkt, month_hkt, model, paid)
          SELECT ?,?,?,1 WHERE
            (SELECT COUNT(*) FROM usage WHERE paid=1 AND date_hkt=?) < ?
            AND (SELECT COUNT(*) FROM usage WHERE paid=1 AND month_hkt=?) < ?
          RETURNING id`,
-      ).bind(hkt.date, hkt.month, String(model).slice(0, 128),
-        hkt.date, intVar(env, "PAID_DAILY_CAP", 50),
-        hkt.month, intVar(env, "PAID_MONTHLY_CAP", 500)).first();
+      ).bind(hkt.date, hkt.month, String(attempt.model).slice(0, 128),
+        hkt.date, intVar(env, "PAID_DAILY_CAP", 10),
+        hkt.month, intVar(env, "PAID_MONTHLY_CAP", 100)).first();
       if (!reserved) {
         const counts = await paidCounts(env, hkt);
         await logDebug(env, "warn", "model.paid.cap",
-          `today=${counts.today} month=${counts.month}`);
+          `route=${route} today=${counts.today} month=${counts.month}`);
         throw new Error("PAID_CAP: adult-mode daily/monthly cap reached");
       }
-      const started = Date.now();
-      try {
-        const r = await callChatModel(env, model, messages, maxTokens, deadline);
-        if (r.text && hasReplyContent(r.text) && !looksLikeRefusal(r.text)) {
+    }
+    const started = Date.now();
+    const attemptDeadline = Math.min(deadline, started + 12000);
+    try {
+      const r = await callChatModel(env, attempt.model, messages, maxTokens, attemptDeadline);
+      const issue = replyQualityIssue(env, r.text);
+      if (!issue) {
+        if (attempt.paid) {
           await env.DB.prepare(
             "UPDATE usage SET model=?, prompt_tokens=?, completion_tokens=? WHERE id=?",
           ).bind(String(r.model).slice(0, 128), r.usage?.prompt_tokens ?? null,
             r.usage?.completion_tokens ?? null, reserved.id).run().catch(() => {});
-          await logDebug(env, "info", "model.paid.ok",
-            `model=${r.model} ms=${Date.now() - started} chars=${r.text.length}`);
-          return { ...r, paid: true };
+        } else {
+          await recordUsage(env, hkt, r.model, false, r.usage).catch(() => {});
         }
-        lastError = new Error(r.text ? "paid model refused" : "paid model empty reply");
-        await logDebug(env, "warn", r.text ? "model.paid.refused" : "model.paid.empty",
-          `model=${model} ms=${Date.now() - started}`);
-      } catch (e) {
-        lastError = e;
-        await logDebug(env, "error", "model.paid.error",
-          `model=${model} ms=${Date.now() - started} error=${e.message}`);
-        // A $0 per-key limit blocks every paid model; stop and surface it
-        // clearly instead of masking it as a generic failure.
-        if (/Key limit exceeded/i.test(e.message)) {
-          throw new Error("KEY_LIMIT: provider API key limit is US$0");
-        }
+        await logDebug(env, "info", attempt.paid ? "model.paid.ok" : "model.free.ok",
+          `route=${route} model=${r.model} ms=${Date.now() - started} chars=${r.text.length}`);
+        return { ...r, paid: attempt.paid, route };
+      }
+      lastError = new Error(`model quality gate: ${issue}`);
+      await logDebug(env, "warn", attempt.paid ? "model.paid.quality" : "model.free.quality",
+        `route=${route} model=${attempt.model} ms=${Date.now() - started} issue=${issue} chars=${r.text.length}`);
+    } catch (e) {
+      lastError = e;
+      if (/HTTP 429\b/.test(e.message)) await coolDownModel(env, attempt.model, cooldowns);
+      await logDebug(env, "warn", attempt.paid ? "model.paid.error" : "model.free.error",
+        `route=${route} model=${attempt.model} ms=${Date.now() - started} error=${e.message}`);
+      if (/Key limit exceeded/i.test(e.message)) {
+        throw new Error("KEY_LIMIT: provider API key limit is US$0");
       }
     }
-    throw lastError || new Error("paid models unavailable");
   }
-
-  if (opts.allowPaid === false) {
-    if (opts.preferNsfw && !isSfw(env)) {
-      try { return await tryFree(nsfwFreeModels); } catch { return tryFree(); }
-    }
-    return tryFree();
-  }
-  if (!isSfw(env) && isNsfwIntent(messages)) {
-    // Free route first (pre-update behaviour); paid only if all free fail.
-    try { return await tryFree(nsfwFreeModels); }
-    catch (freeError) {
-      await logDebug(env, "warn", "model.nsfw.free_exhausted",
-        `error=${freeError.message}`);
-      return tryPaid();
-    }
-  }
-  try { return await tryFree(); }
-  catch (freeError) {
-    if (isSfw(env) && !boolVar(env, "SFW_PAID_FALLBACK", false)) throw freeError;
-    try { return await tryPaid(); }
-    catch (e) {
-      if (/^(KEY_LIMIT|PAID_CAP):/.test(e.message)) throw e;
-      throw new Error(`free: ${freeError.message}; fallback: ${e.message}`);
-    }
-  }
+  throw lastError || new Error("models unavailable");
 }
 
 // --------------------------------------------------------------- deliveries
@@ -1985,7 +2016,7 @@ async function handleChat(request, env, body, ctx) {
     `chars=${text.length} continue=${continueMode} nsfwIntent=${isNsfwIntent(prompt)} promptMsgs=${prompt.length}`);
   let result;
   try {
-    result = await callWithRouting(env, prompt, 1800);
+    result = await callWithRouting(env, prompt, 1800, { userText: text, continueMode });
   } catch (e) {
     await finishChatAttempt(env, attemptKey, attemptOwner, false);
     await env.DB.prepare(
@@ -2242,13 +2273,13 @@ async function handleStatus(env) {
     chatProvider: chatProvider(env).provider,
     chatBaseUrl: chatProvider(env).baseUrl,
     freeModel: modelList(env, ["PRIMARY_MODELS", "FREE_MODELS", "FREE_MODEL"],
-      ["particle-ai/particle-1:free"]).join(","),
+      DEFAULT_DAILY_FREE_MODELS).join(","),
     fallbackModel: env.FALLBACK_MODELS !== undefined ? env.FALLBACK_MODELS
       : (env.FALLBACK_MODEL !== undefined ? env.FALLBACK_MODEL
-         : "cognitivecomputations/dolphin-mistral-24b-venice-edition"),
+         : DEFAULT_PAID_MODELS[0]),
     fallbackModel2: env.FALLBACK_MODELS !== undefined ? ""
       : (env.FALLBACK_MODEL_2 !== undefined ? env.FALLBACK_MODEL_2
-         : "thedrummer/cydonia-24b-v4.1"),
+         : DEFAULT_PAID_MODELS[1]),
   });
 }
 
@@ -2646,6 +2677,7 @@ async function handleClearChat(env) {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM messages"),
     env.DB.prepare("DELETE FROM summaries"),
+    env.DB.prepare("DELETE FROM settings WHERE key='routing_session'"),
     env.DB.prepare("UPDATE deliveries SET seen=1 WHERE seen=0"),
   ]);
   await logDebug(env, "info", "chat.clear", `deletedMessages=${count?.n || 0}`);

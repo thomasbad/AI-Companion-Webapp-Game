@@ -91,8 +91,13 @@ cp config.example.json config.json
 
 兩種安裝方式（AI Agent／手動）都可自行選擇供應商。程式支援：
 
-- **`openrouter`（預設）**：免費模型優先路由，付費後備有每日／每月
-  上限；摘要永遠不會使用付費後備模型（若主要模型本身是付費模型，摘要仍會按主要模型計費）。
+- **`openrouter`（不知道如何選擇時的預設）**：日常依序使用 Particle
+  免費版、Venice Uncensored 免費版、其他免費模型、Venice 付費版；親密
+  對話依序使用 Venice 免費版、Nemotron Ultra 免費版、Venice 付費版、
+  Cydonia。親密情境維持 30 分鐘，除非明確回到日常對話。每次嘗試約
+  12 秒，整體回覆約 35 秒；HTTP 429 令該模型冷卻 10 分鐘。摘要只用
+  免費模型；付費上限預設每日 10 次、每月 100 次。建議把 OpenRouter
+  key 上限設為 US$1，以保留 credit。
 - **`openai-compatible`**：任何提供 OpenAI 相容
   `POST {base_url}/chat/completions` 接口的供應商。
 
