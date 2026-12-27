@@ -76,8 +76,14 @@ Batch A — mode + identity:
    Secret Lover mode later.
 1. Companion's name? App name (home-screen label)?
 2. Dialogue language (default: their language)? Formal/casual register?
-   How should she address them (name / nickname / title)? How does she refer
-   to herself?
+   How should she address them (name / nickname / title — **multiple
+   address names are allowed**, e.g. darling + master; she will choose
+   contextually at random)? How does she refer to herself (**multiple
+   self-names are allowed** too)? Record `self_names` / `address_names`
+   lists in config.json. These stay editable later in Settings →
+   Companion settings （伴侶設置）, together with personality and
+   character setting; saving there asks for confirmation and reverts
+   if declined.
 3. Relationship: girlfriend / wife / maid / secret lover / other? Any
    backstory or setting?
 
@@ -132,7 +138,26 @@ Batch C — appearance:
    produce or upload images themselves.
 
 Batch D — features & schedule:
-10. Daily selfie delivery? Time (default 22:00) + timezone. Weekly videos?
+10. **Region & holidays — ask explicitly, never guess.** Which
+    country/region do they live in (and state/province/city if holidays
+    differ locally)? Timezone? Which cultural/religious observances
+    should the companion remember, and which should she avoid? **Never
+    infer the user's religion** from region, language, name or timezone;
+    ask only which observances to include/avoid. Record
+    `region_country` (ISO alpha-2), `region_subdivision`,
+    `holiday_profiles` (packs: international, hk, tw, cn, sg, my, id,
+    jp, kr, us, gb, ca, au, nz, in, islamic, christian),
+    `religious_holiday_mode` (`respectful` default / `celebrate` /
+    `off`), and `custom_holidays` for unsupported places or local
+    observances — fill those from an official local calendar, never
+    guessed dates. **Islamic holidays need special care:** if included,
+    the companion only greets warmly and respectfully, never sexualises
+    or mocks Islam/Muslims/fasting/halal practice, never tempts a
+    fasting user with food, drink, alcohol, pork or sex during Ramadan
+    daytime, never claims religious authority, and notes dates may
+    differ by a day with local moon sighting. The same respectful rule
+    applies to every religious observance.
+10a. Daily selfie delivery? Time (default 22:00). Weekly videos?
     Which days (default Wed/Sat).
 11. Toy interaction buttons (adult only)? Sex mode POV videos (adult only,
     needs video generation; 22 modes in the original)?
@@ -171,6 +196,17 @@ get explicit confirmation before generating anything.
   submissive, sleepy. If the user shared a fact worth remembering long-term,
   add one line [fact:short fact] before the emotion tag; otherwise omit it."
   (Write this in the dialogue language too; the tags themselves stay ASCII.)
+- `personality`, `character_setting`, `self_names`, `address_names`:
+  the editable companion-settings defaults from the questionnaire
+  (multiple self/address names allowed). `region_country`,
+  `region_subdivision`, `holiday_profiles`, `religious_holiday_mode`,
+  `custom_holidays`: from question 10 — configure.py refuses to run
+  without a region and holiday profiles. `auto_anniversary_titles`:
+  first-install / first-intimate anniversary titles in the dialogue
+  language. Anniversaries are also auto-detected from dialogue (first
+  install, first intimate scene in Secret Lover mode, explicit dates
+  the user asks her to remember) and are viewable/addable/editable/
+  deletable in Settings → Anniversaries （紀念日）, beside Memory （記憶）.
 - Captions / tap / idle / zone lines / emotion labels: write 4–8 of each in
   the dialogue language, in character. `toy_actions` (adult only): keys
   egg/wand/whip/mouth/finger, each {emotion, impulse, vibrate[], lines[3]}.
@@ -432,7 +468,7 @@ summary), media pool, assets, PIN and settings must all survive.
    just to upgrade.
 2. **Back up before touching anything.** Have the user export their data
    JSON from the app and keep it somewhere private (export covers messages,
-   facts, summaries, relationship state and anniversaries, and the in-app import button accepts exactly
+   facts, summaries, relationship state, anniversaries and companion settings, and the in-app import button accepts exactly
    that file back — merging with deduplication; media pool files are not
    included, so D1 Time Travel below is still the real rollback); note the D1 Time Travel
    bookmark/time so the database can be restored to the pre-upgrade minute.
@@ -450,7 +486,10 @@ summary), media pool, assets, PIN and settings must all survive.
    then re-apply the user's existing config.json through configure.py on a
    fresh copy (name, personality prompt, dialogue/UI/PIN language, mode,
    outfits, reply length, schedules, calibration, feature opt-ins), plus
-   any hand edits they had. Grep for leftover placeholders and for their
+   any hand edits they had. If the old config predates region holidays
+   or companion settings, ask only those gaps after the update (region/
+   subdivision, observances to include or avoid, personality/character
+   setting, self/address names) — never infer religion. Grep for leftover placeholders and for their
    companion's name/language before deploying. Never reset their choices
    to kit defaults silently.
 5. **Reuse the same Worker, D1 database, secrets and assets.** Deploy to

@@ -218,12 +218,20 @@ CREATE TABLE IF NOT EXISTS anniversaries (
   repeat_yearly INTEGER NOT NULL DEFAULT 1 CHECK (repeat_yearly IN (0,1)),
   lead_days INTEGER NOT NULL DEFAULT 3 CHECK (lead_days BETWEEN 0 AND 30),
   note TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual','auto')),
+  source_key TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_anniversaries_source_key
+  ON anniversaries(source_key) WHERE source_key IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS trg_anniversaries_guard_insert BEFORE INSERT ON anniversaries
 WHEN LENGTH(NEW.title) > 60 OR LENGTH(NEW.note) > 200
+  OR NEW.source NOT IN ('manual','auto')
+  OR (NEW.source_key IS NOT NULL AND LENGTH(NEW.source_key) > 120)
   OR (SELECT COUNT(*) FROM anniversaries) >= 100
 BEGIN SELECT RAISE(ABORT, 'anniversary rejected'); END;
 CREATE TRIGGER IF NOT EXISTS trg_anniversaries_guard_update BEFORE UPDATE ON anniversaries
 WHEN LENGTH(NEW.title) > 60 OR LENGTH(NEW.note) > 200
+  OR NEW.source NOT IN ('manual','auto')
+  OR (NEW.source_key IS NOT NULL AND LENGTH(NEW.source_key) > 120)
 BEGIN SELECT RAISE(ABORT, 'anniversary rejected'); END;

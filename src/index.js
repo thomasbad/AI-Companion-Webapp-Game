@@ -20,7 +20,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 //   compatible endpoint, a self-hosted gateway, ...). The API key secret
 //   is CHAT_API_KEY (OPENROUTER_API_KEY is still accepted as a fallback
 //   so existing installations keep working unchanged).
-const WORKER_VERSION = "v110";
+const WORKER_VERSION = "v111";
 // Bounded debug log (ring buffer in D1): at most 300 rows, each detail
 // truncated to 500 chars, so the table stays under ~200KB forever.
 // Never log chat text, PINs, tokens, or API keys.
@@ -391,7 +391,18 @@ async function ensureAnniversariesTable(env){
     id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,
     month INTEGER NOT NULL, day INTEGER NOT NULL, year INTEGER,
     repeat_yearly INTEGER NOT NULL DEFAULT 1, lead_days INTEGER NOT NULL DEFAULT 3,
-    note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')))`).run();
+    note TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'manual',
+    source_key TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))`).run();
+  // Upgrade existing installations in place (additive only).
+  const cols=await env.DB.prepare("PRAGMA table_info(anniversaries)").all().catch(()=>({results:[]}));
+  const names=new Set((cols.results||[]).map(c=>c.name));
+  if(!names.has("source")) await env.DB.prepare(
+    "ALTER TABLE anniversaries ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'").run().catch(()=>{});
+  if(!names.has("source_key")) await env.DB.prepare(
+    "ALTER TABLE anniversaries ADD COLUMN source_key TEXT").run().catch(()=>{});
+  await env.DB.prepare(
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_anniversaries_source_key " +
+    "ON anniversaries(source_key) WHERE source_key IS NOT NULL").run().catch(()=>{});
   anniversariesTableReady=true;
 }
 const REL_DEFAULT={mood:65,intimacy:70,energy:70,clinginess:60};
@@ -457,21 +468,518 @@ async function updateRelationshipAfterChat(env,text,continueMode){
     return await saveRelationship(env,state);
   }catch{return null;}
 }
-const LUNAR_FESTIVALS={ // 農曆新年,元宵,端午,七夕,中秋,冬至 (2026-2035)
-2026:["02-17","03-03","06-19","08-19","09-25","12-22"],2027:["02-06","02-20","06-09","08-08","09-15","12-22"],
-2028:["01-26","02-09","05-28","08-26","10-03","12-21"],2029:["02-13","02-27","06-16","08-16","09-22","12-21"],
-2030:["02-03","02-17","06-05","08-05","09-12","12-21"],2031:["01-23","02-06","06-24","08-24","10-01","12-22"],
-2032:["02-11","02-25","06-12","08-12","09-19","12-21"],2033:["01-31","02-14","06-01","08-01","09-08","12-21"],
-2034:["02-19","03-05","06-20","08-20","09-27","12-22"],2035:["02-08","02-24","06-10","08-10","09-16","12-22"]};
-const LUNAR_NAMES=["農曆新年","元宵節","端午節","七夕","中秋節","冬至"];
-function nthSunday(year,month,n){const d=new Date(Date.UTC(year,month-1,1));const off=(7-d.getUTCDay())%7+(n-1)*7;d.setUTCDate(1+off);return d.toISOString().slice(0,10);}
-function festivalsForYear(year){
-  const f=[["元旦",`${year}-01-01`],["情人節",`${year}-02-14`],["白色情人節",`${year}-03-14`],
-    ["兒童節",`${year}-04-04`],["母親節",nthSunday(year,5,2)],["父親節（香港）",nthSunday(year,6,3)],
-    ["父親節（台灣）",`${year}-08-08`],["萬聖節",`${year}-10-31`],["聖誕節",`${year}-12-25`],["除夕（跨年夜）",`${year}-12-31`]];
-  (LUNAR_FESTIVALS[year]||[]).forEach((md,i)=>f.push([LUNAR_NAMES[i],`${year}-${md}`]));
-  return f.map(([title,date])=>({title,date,kind:"festival",leadDays:3,note:""}));
+// --- region holidays -------------------------------------------------------
+// The installing agent MUST ask the user's country/region (and subdivision
+// when relevant), timezone, and which cultural/religious observances they
+// want included or avoided. Never infer a user's religion from region,
+// language, name, or timezone. Supported packs are deliberately explicit;
+// unsupported places use CUSTOM_HOLIDAYS filled from an official calendar
+// at install time instead of guessed dates.
+const DEFAULT_HOLIDAY_REGION = "__HOLIDAY_REGION__";
+const DEFAULT_HOLIDAY_PROFILES = "__HOLIDAY_PROFILES__";
+const DEFAULT_RELIGIOUS_HOLIDAY_MODE = "__RELIGIOUS_HOLIDAY_MODE__";
+const AUTO_ANNIVERSARY_TITLES = {
+  firstInstall: "__AUTO_FIRST_INSTALL_TITLE__",
+  firstSex: "__AUTO_FIRST_SEX_TITLE__",
+};
+const DEFAULT_COMPANION_SETTINGS = {
+  personality: "__DEFAULT_PERSONALITY__",
+  characterSetting: "__DEFAULT_CHARACTER_SETTING__",
+  selfNames: ["__DEFAULT_SELF_NAME__"],
+  addressNames: ["__DEFAULT_ADDRESS_NAME_1__", "__DEFAULT_ADDRESS_NAME_2__"],
+};
+const HOLIDAY_PROFILE_NAMES = new Set([
+  "international", "hk", "tw", "cn", "sg", "my", "id", "jp", "kr",
+  "us", "gb", "ca", "au", "nz", "in", "islamic", "christian",
+]);
+function holidaySettings(env) {
+  const region = String(env.HOLIDAY_REGION || DEFAULT_HOLIDAY_REGION || "")
+    .trim().toUpperCase().slice(0, 16);
+  let profiles = String(env.HOLIDAY_PROFILES || DEFAULT_HOLIDAY_PROFILES || "international")
+    .split(",").map((s) => s.trim().toLowerCase()).filter((s) => HOLIDAY_PROFILE_NAMES.has(s));
+  if (!profiles.length) profiles = ["international"];
+  const modeRaw = String(env.RELIGIOUS_HOLIDAY_MODE || DEFAULT_RELIGIOUS_HOLIDAY_MODE || "respectful")
+    .trim().toLowerCase();
+  const religiousMode = ["off", "respectful", "celebrate"].includes(modeRaw) ? modeRaw : "respectful";
+  let customHolidays = [];
+  try {
+    const parsed = JSON.parse(env.CUSTOM_HOLIDAYS || "[]");
+    if (Array.isArray(parsed)) customHolidays = parsed.slice(0, 100);
+  } catch { customHolidays = []; }
+  return { region, profiles: [...new Set(profiles)], religiousMode, customHolidays };
 }
+const isoDate = (y, m, d) => `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+function nthWeekday(year, month, weekday, n) {
+  const d = new Date(Date.UTC(year, month - 1, 1));
+  const off = (weekday - d.getUTCDay() + 7) % 7 + (n - 1) * 7;
+  d.setUTCDate(1 + off);
+  return d.toISOString().slice(0, 10);
+}
+function lastWeekday(year, month, weekday) {
+  const d = new Date(Date.UTC(year, month, 0));
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() - weekday + 7) % 7));
+  return d.toISOString().slice(0, 10);
+}
+function easterSunday(year) {
+  const a = year % 19, b = Math.floor(year / 100), c = year % 100;
+  const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4), k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31);
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return isoDate(year, month, day);
+}
+function shiftDate(date, days) {
+  const d = new Date(Date.parse(date + "T00:00:00Z") + days * 86400000);
+  return d.toISOString().slice(0, 10);
+}
+// Convert a lunar-calendar month/day to Gregorian dates in a year by
+// scanning with Intl (Chinese / Islamic Umalqura calendars are built into
+// Workers). Islamic dates can differ by a day with local moon sighting;
+// the prompt says so and never presents them as religious authority.
+const _calendarScanCache = new Map();
+function calendarDates(year, calendar, month, day) {
+  const key = `${calendar}:${year}:${month}:${day}`;
+  if (_calendarScanCache.has(key)) return _calendarScanCache.get(key);
+  const out = [];
+  try {
+    const fmt = new Intl.DateTimeFormat(`en-u-ca-${calendar}`, {
+      timeZone: "UTC", year: "numeric", month: "numeric", day: "numeric",
+    });
+    for (let t = Date.UTC(year, 0, 1); t < Date.UTC(year + 1, 0, 1); t += 86400000) {
+      const parts = Object.fromEntries(fmt.formatToParts(new Date(t)).map((p) => [p.type, p.value]));
+      if (Number(parts.month) === month && Number(parts.day) === day) {
+        out.push(new Date(t).toISOString().slice(0, 10));
+      }
+    }
+  } catch { /* unsupported calendar: no guessed dates */ }
+  _calendarScanCache.set(key, out);
+  return out;
+}
+const chineseDate = (year, month, day) => calendarDates(year, "chinese", month, day)[0] || null;
+function islamicEvents(year) {
+  const out = [];
+  const add = (title, month, day, note = "") => {
+    for (const date of calendarDates(year, "islamic-umalqura", month, day)) {
+      out.push({ title, date, category: "religious", religion: "islam", note });
+    }
+  };
+  add("伊斯蘭新年", 1, 1);
+  add("先知誕辰", 3, 12);
+  // Ramadan is a month, not a party day: keep the whole span so the
+  // prompt can stay respectful throughout, not only on day one.
+  for (const start of calendarDates(year, "islamic-umalqura", 9, 1)) {
+    const eid = calendarDates(year, "islamic-umalqura", 10, 1)
+      .find((d) => d > start) || shiftDate(start, 30);
+    out.push({ title: "齋戒月（Ramadan）", date: start, endDate: shiftDate(eid, -1),
+      category: "religious", religion: "islam", fasting: true,
+      note: "日期可能因各地觀月而相差一天" });
+  }
+  add("開齋節（Eid al-Fitr）", 10, 1, "日期可能因各地觀月而相差一天");
+  add("宰牲節（Eid al-Adha）", 12, 10, "日期可能因各地觀月而相差一天");
+  return out;
+}
+function holidayPack(profile, year) {
+  const F = (title, m, d, extra = {}) => ({ title, date: isoDate(year, m, d), ...extra });
+  const C = (title, m, d, extra = {}) => {
+    const date = chineseDate(year, m, d);
+    return date ? { title, date, ...extra } : null;
+  };
+  const R = (title, m, d, religion) => F(title, m, d, { category: "religious", religion });
+  const easter = easterSunday(year);
+  const packs = {
+    international: () => [
+      F("元旦", 1, 1), F("情人節", 2, 14), F("白色情人節", 3, 14),
+      { title: "母親節", date: nthWeekday(year, 5, 0, 2) },
+      F("萬聖節", 10, 31), R("聖誕節", 12, 25, "christian"), F("除夕（跨年夜）", 12, 31),
+    ],
+    christian: () => [
+      { title: "聖灰星期三", date: shiftDate(easter, -46), category: "religious", religion: "christian", fasting: true },
+      { title: "耶穌受難日", date: shiftDate(easter, -2), category: "religious", religion: "christian" },
+      { title: "復活節", date: easter, category: "religious", religion: "christian" },
+      R("聖誕節", 12, 25, "christian"),
+    ],
+    islamic: () => islamicEvents(year),
+    hk: () => [
+      F("元旦", 1, 1), C("農曆新年", 1, 1), C("元宵節", 1, 15),
+      F("清明節", 4, 4), F("勞動節", 5, 1),
+      C("佛誕", 4, 8, { category: "religious", religion: "buddhist" }),
+      C("端午節", 5, 5), F("香港特別行政區成立紀念日", 7, 1),
+      { title: "父親節（香港）", date: nthWeekday(year, 6, 0, 3) },
+      C("七夕", 7, 7), C("中秋節", 8, 15), F("國慶日", 10, 1),
+      C("重陽節", 9, 9), F("冬至", 12, 22),
+      R("聖誕節", 12, 25, "christian"), F("節禮日", 12, 26),
+    ],
+    tw: () => [
+      F("元旦", 1, 1), C("農曆新年", 1, 1), C("元宵節", 1, 15),
+      F("和平紀念日", 2, 28), F("兒童節", 4, 4), F("清明節", 4, 4),
+      F("勞動節", 5, 1), { title: "母親節", date: nthWeekday(year, 5, 0, 2) },
+      C("端午節", 5, 5), C("七夕", 7, 7), F("父親節（台灣）", 8, 8),
+      C("中秋節", 8, 15), F("國慶日", 10, 10), R("聖誕節", 12, 25, "christian"),
+    ],
+    cn: () => [
+      F("元旦", 1, 1), C("春節", 1, 1), C("元宵節", 1, 15),
+      F("清明節", 4, 4), F("勞動節", 5, 1), C("端午節", 5, 5),
+      C("七夕", 7, 7), C("中秋節", 8, 15), F("國慶日", 10, 1),
+      C("重陽節", 9, 9),
+    ],
+    sg: () => [
+      F("元旦", 1, 1), C("農曆新年", 1, 1),
+      { title: "耶穌受難日", date: shiftDate(easter, -2), category: "religious", religion: "christian" },
+      F("勞動節", 5, 1),
+      C("衛塞節", 4, 15, { category: "religious", religion: "buddhist" }),
+      ...islamicEvents(year).filter((e) => /開齋|宰牲/.test(e.title)),
+      F("國慶日", 8, 9), R("聖誕節", 12, 25, "christian"),
+    ],
+    my: () => [
+      F("元旦", 1, 1), C("農曆新年", 1, 1), F("勞動節", 5, 1),
+      ...islamicEvents(year),
+      C("衛塞節", 4, 15, { category: "religious", religion: "buddhist" }),
+      F("國慶日", 8, 31), F("馬來西亞日", 9, 16),
+      R("聖誕節", 12, 25, "christian"),
+    ],
+    id: () => [
+      F("元旦", 1, 1), C("農曆新年", 1, 1),
+      { title: "耶穌受難日", date: shiftDate(easter, -2), category: "religious", religion: "christian" },
+      F("勞動節", 5, 1), ...islamicEvents(year),
+      C("衛塞節", 4, 15, { category: "religious", religion: "buddhist" }),
+      F("獨立日", 8, 17), R("聖誕節", 12, 25, "christian"),
+    ],
+    jp: () => [
+      F("元旦", 1, 1), { title: "成人之日", date: nthWeekday(year, 1, 1, 2) },
+      F("建國紀念日", 2, 11), F("天皇誕生日", 2, 23), F("春分日", 3, 20),
+      F("昭和之日", 4, 29), F("憲法紀念日", 5, 3), F("綠之日", 5, 4),
+      F("兒童節", 5, 5), { title: "海之日", date: nthWeekday(year, 7, 1, 3) },
+      F("山之日", 8, 11), { title: "敬老之日", date: nthWeekday(year, 9, 1, 3) },
+      F("秋分日", 9, 23), { title: "運動之日", date: nthWeekday(year, 10, 1, 2) },
+      F("文化之日", 11, 3), F("勤勞感謝日", 11, 23),
+    ],
+    kr: () => [
+      F("元旦", 1, 1), C("農曆新年", 1, 1), F("三一節", 3, 1),
+      F("兒童節", 5, 5), C("佛誕", 4, 8, { category: "religious", religion: "buddhist" }),
+      F("顯忠日", 6, 6), F("光復節", 8, 15), C("中秋節", 8, 15),
+      F("開天節", 10, 3), F("韓文日", 10, 9), R("聖誕節", 12, 25, "christian"),
+    ],
+    us: () => [
+      F("元旦", 1, 1), { title: "馬丁路德金紀念日", date: nthWeekday(year, 1, 1, 3) },
+      F("情人節", 2, 14), { title: "總統日", date: nthWeekday(year, 2, 1, 3) },
+      { title: "母親節", date: nthWeekday(year, 5, 0, 2) },
+      { title: "陣亡將士紀念日", date: lastWeekday(year, 5, 1) },
+      { title: "父親節", date: nthWeekday(year, 6, 0, 3) },
+      F("獨立日", 7, 4), { title: "勞動節", date: nthWeekday(year, 9, 1, 1) },
+      F("萬聖節", 10, 31), F("退伍軍人節", 11, 11),
+      { title: "感恩節", date: nthWeekday(year, 11, 4, 4) },
+      R("聖誕節", 12, 25, "christian"),
+    ],
+    gb: () => [
+      F("元旦", 1, 1),
+      { title: "耶穌受難日", date: shiftDate(easter, -2), category: "religious", religion: "christian" },
+      { title: "復活節星期一", date: shiftDate(easter, 1), category: "religious", religion: "christian" },
+      { title: "五月銀行假期", date: nthWeekday(year, 5, 1, 1) },
+      { title: "春季銀行假期", date: lastWeekday(year, 5, 1) },
+      { title: "夏季銀行假期", date: lastWeekday(year, 8, 1) },
+      R("聖誕節", 12, 25, "christian"), F("節禮日", 12, 26),
+    ],
+    ca: () => [
+      F("元旦", 1, 1), { title: "家庭日", date: nthWeekday(year, 2, 1, 3) },
+      { title: "耶穌受難日", date: shiftDate(easter, -2), category: "religious", religion: "christian" },
+      { title: "維多利亞日", date: shiftDate(lastWeekday(year, 5, 1), -7) },
+      F("加拿大日", 7, 1), { title: "勞動節", date: nthWeekday(year, 9, 1, 1) },
+      F("真相與和解日", 9, 30), { title: "感恩節", date: nthWeekday(year, 10, 1, 2) },
+      F("國殤紀念日", 11, 11), R("聖誕節", 12, 25, "christian"), F("節禮日", 12, 26),
+    ],
+    au: () => [
+      F("元旦", 1, 1), F("澳洲日", 1, 26),
+      { title: "耶穌受難日", date: shiftDate(easter, -2), category: "religious", religion: "christian" },
+      { title: "復活節星期一", date: shiftDate(easter, 1), category: "religious", religion: "christian" },
+      F("澳紐軍團日", 4, 25), { title: "國王誕辰", date: nthWeekday(year, 6, 1, 2) },
+      R("聖誕節", 12, 25, "christian"), F("節禮日", 12, 26),
+    ],
+    nz: () => [
+      F("元旦", 1, 1), F("元旦翌日", 1, 2), F("懷唐伊日", 2, 6),
+      { title: "耶穌受難日", date: shiftDate(easter, -2), category: "religious", religion: "christian" },
+      { title: "復活節星期一", date: shiftDate(easter, 1), category: "religious", religion: "christian" },
+      F("澳紐軍團日", 4, 25), { title: "國王誕辰", date: nthWeekday(year, 6, 1, 1) },
+      { title: "勞動節", date: nthWeekday(year, 10, 1, 4) },
+      R("聖誕節", 12, 25, "christian"), F("節禮日", 12, 26),
+    ],
+    in: () => [
+      F("元旦", 1, 1), F("共和國日", 1, 26), F("獨立日", 8, 15),
+      F("甘地誕辰", 10, 2), R("聖誕節", 12, 25, "christian"),
+      // Holi/Diwali/Eid etc. vary by region and calendar: install adds
+      // them via CUSTOM_HOLIDAYS from an official local calendar.
+    ],
+  };
+  return (packs[profile] ? packs[profile]() : []).filter(Boolean);
+}
+function festivalsForYear(env, year) {
+  const settings = holidaySettings(env);
+  const seen = new Set();
+  const out = [];
+  const push = (e) => {
+    if (!e || !e.title || !/^\d{4}-\d{2}-\d{2}$/.test(e.date || "")) return;
+    if (settings.religiousMode === "off" && e.category === "religious") return;
+    const key = `${e.title}\u0000${e.date}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({
+      title: sanitizeMemoryText(e.title, 60), date: e.date,
+      endDate: /^\d{4}-\d{2}-\d{2}$/.test(e.endDate || "") ? e.endDate : null,
+      kind: "festival", category: e.category || "public",
+      religion: e.religion || null, fasting: !!e.fasting,
+      leadDays: Math.max(0, Math.min(30, parseInt(e.lead_days ?? e.leadDays, 10) || 3)),
+      note: sanitizeMemoryText(e.note || "", 200),
+    });
+  };
+  for (const profile of settings.profiles) {
+    for (const e of holidayPack(profile, year)) push(e);
+  }
+  for (const raw of settings.customHolidays) {
+    if (!raw || typeof raw !== "object") continue;
+    let date = null;
+    if (typeof raw.date === "string" && raw.date.startsWith(`${year}-`)) date = raw.date;
+    else if (raw.month && raw.day) {
+      const probe = new Date(Date.UTC(year, Number(raw.month) - 1, Number(raw.day)));
+      if (probe.getUTCMonth() === Number(raw.month) - 1 && probe.getUTCDate() === Number(raw.day)) {
+        date = isoDate(year, Number(raw.month), Number(raw.day));
+      }
+    }
+    if (date) push({ ...raw, date });
+  }
+  return out;
+}
+
+
+// --- companion settings (personality / character / forms of address) -----
+function cleanSettingText(v, max) {
+  return String(v ?? "")
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, " ")
+    .replace(/\[(emotion|fact|anniversary):[^\]]*\]/gi, "")
+    .trim().slice(0, max);
+}
+function cleanNameList(v, fallback) {
+  const raw = Array.isArray(v) ? v : String(v ?? "").split(/[\n,，、;；]+/);
+  const out = [];
+  for (const item of raw) {
+    const name = sanitizeMemoryText(item, 40);
+    if (name && !out.includes(name)) out.push(name);
+    if (out.length >= 8) break;
+  }
+  return out.length ? out : [...fallback];
+}
+function cleanCompanionSettings(v) {
+  const o = (v && typeof v === "object" && !Array.isArray(v)) ? v : {};
+  return {
+    personality: cleanSettingText(o.personality ?? DEFAULT_COMPANION_SETTINGS.personality, 2000),
+    characterSetting: cleanSettingText(
+      o.characterSetting ?? o.character_setting ?? DEFAULT_COMPANION_SETTINGS.characterSetting, 4000),
+    selfNames: cleanNameList(o.selfNames ?? o.self_names, DEFAULT_COMPANION_SETTINGS.selfNames),
+    addressNames: cleanNameList(o.addressNames ?? o.address_names, DEFAULT_COMPANION_SETTINGS.addressNames),
+  };
+}
+async function getCompanionSettings(env) {
+  await ensureSettingsTable(env);
+  const row = await env.DB.prepare(
+    "SELECT value FROM settings WHERE key='companion_settings'").first().catch(() => null);
+  if (!row) return cleanCompanionSettings(null);
+  try { return cleanCompanionSettings(JSON.parse(row.value)); }
+  catch { return cleanCompanionSettings(null); }
+}
+async function saveCompanionSettings(env, value) {
+  await ensureSettingsTable(env);
+  const clean = cleanCompanionSettings(value);
+  await env.DB.prepare(
+    "INSERT INTO settings (key,value) VALUES ('companion_settings',?) " +
+    "ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+    .bind(JSON.stringify(clean)).run();
+  return clean;
+}
+function companionSettingsPrompt(settings) {
+  const selfList = settings.selfNames.map((n) => `「${n}」`).join("、");
+  const addressList = settings.addressNames.map((n) => `「${n}」`).join("、");
+  return `\n\n【伴侶設置（用戶在設定頁親自修改，優先於上面性格、人物設定、自稱與稱呼的舊寫法；安全邊界與輸出格式不變）】\n` +
+    (settings.personality ? `性格：${settings.personality}\n` : "") +
+    (settings.characterSetting ? `人物設定：${settings.characterSetting}\n` : "") +
+    `自稱：只能用 ${selfList}。${settings.selfNames.length > 1
+      ? "有多個自稱時，依上下文、情緒與親密程度自然地隨機選一個，不要列出選項，也不要每句都換。"
+      : "不要改用其他自稱。"}\n` +
+    `稱呼用戶：只能用 ${addressList}。${settings.addressNames.length > 1
+      ? "有多個稱呼時，依上下文、情緒與親密程度自然地隨機選一個，不要列出選項，不要每句都叫。"
+      : "不要改用其他稱呼，也不要每句都叫。"}\n` +
+    `另外，若對話中出現值得長期記住的紀念日（首次相遇、首次親密、生日、重要承諾或用戶明說要記住的日子），` +
+    `在情緒標籤前另起一行寫 [anniversary:簡短名稱|YYYY-MM-DD]；日期不確定就不要寫，不要猜。`;
+}
+function applyCompanionNames(text, settings, seedText = "") {
+  let out = String(text || "");
+  const pickName = (list) => {
+    if (list.length < 2) return list[0];
+    let h = 0;
+    const seed = `${hktParts().date}:${seedText}:${out.slice(0, 80)}`;
+    for (const ch of seed) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+    return list[h % list.length];
+  };
+  const defaultSelf = DEFAULT_COMPANION_SETTINGS.selfNames[0];
+  if (defaultSelf && !settings.selfNames.includes(defaultSelf)) {
+    out = out.split(defaultSelf).join(pickName(settings.selfNames));
+  }
+  for (const term of DEFAULT_COMPANION_SETTINGS.addressNames) {
+    if (term && !settings.addressNames.includes(term) && out.includes(term)) {
+      out = out.split(term).join(pickName(settings.addressNames));
+    }
+  }
+  return out;
+}
+
+// --- automatic anniversaries from dialogue ---------------------------------
+async function getSettingJson(env, key, fallback) {
+  await ensureSettingsTable(env);
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE key=?")
+    .bind(key).first().catch(() => null);
+  if (!row) return fallback;
+  try { return JSON.parse(row.value); } catch { return fallback; }
+}
+async function setSettingJson(env, key, value) {
+  await ensureSettingsTable(env);
+  await env.DB.prepare(
+    "INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+    .bind(key, JSON.stringify(value)).run();
+}
+function localDateOfDbTime(value) {
+  if (!value) return null;
+  const d = new Date(String(value).includes("T") ? value : String(value).replace(" ", "T") + "Z");
+  if (Number.isNaN(d.getTime())) return null;
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
+    timeZone: SAFE_TZ, year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(d).map((p) => [p.type, p.value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+async function insertAutoAnniversary(env, { title, date, sourceKey, note = "" }) {
+  if (!title || !/^\d{4}-\d{2}-\d{2}$/.test(date || "")) return null;
+  const tombstones = await getSettingJson(env, "auto_anniversary_tombstones", []);
+  if (Array.isArray(tombstones) && tombstones.includes(sourceKey)) return null;
+  await ensureAnniversariesTable(env);
+  const existing = await env.DB.prepare(
+    "SELECT id FROM anniversaries WHERE source_key=? LIMIT 1").bind(sourceKey).first().catch(() => null);
+  if (existing) return null;
+  const [year, month, day] = date.split("-").map(Number);
+  const ins = await env.DB.prepare(
+    `INSERT INTO anniversaries
+       (title,month,day,year,repeat_yearly,lead_days,note,source,source_key)
+     SELECT ?,?,?,?,?,3,?,'auto',? WHERE (SELECT COUNT(*) FROM anniversaries)<100`)
+    .bind(sanitizeMemoryText(title, 60), month, day, year, 1,
+      sanitizeMemoryText(note, 200), sourceKey).run().catch(() => null);
+  if (!ins?.meta?.changes) return null;
+  return { id: ins.meta.last_row_id, title, date, source: "auto", source_key: sourceKey };
+}
+function detectFirstSex(text) {
+  const t = String(text || "");
+  if (!t) return false;
+  if (/(不要|不想|唔好|唔想|唔要|還沒|还没|尚未|未曾|未試過|未试过|如果|假如|想像|想象|夢裡|梦里|以後|以后|遲啲|迟点|將來|将来|未來|未来|有一日|有一天|希望|下次|改天|want to|will you|if we|someday|one day)/i.test(t)) return false;
+  if (/(第一次|首次|first time).{0,24}(做愛|做爱|性交|上床|插入|抽插|親密|亲密|sex|made love|sleep together)/i.test(t)) return true;
+  // Simulated action that has actually begun/completed in the scene.
+  if (/\*[^*]{0,80}(插入|插進|插进|抽插|做愛|做爱|性交|內射|内射|中出)[^*]{0,80}\*/.test(t)) return true;
+  if (/(我們|我们|剛剛|刚刚|已經|已经|終於|终于).{0,16}(做愛了|做爱了|上床了|性交了|made love|had sex)/i.test(t)) return true;
+  return false;
+}
+function explicitAnniversariesFromText(text, today) {
+  const t = String(text || "");
+  const out = [];
+  const push = (title, date, note = "") => {
+    if (!date || date > today) return;
+    const cleanTitle = sanitizeMemoryText(title, 60);
+    if (!cleanTitle) return;
+    out.push({ title: cleanTitle, date,
+      sourceKey: `explicit:${cleanTitle.toLowerCase()}:${date}`,
+      note: sanitizeMemoryText(note, 200) });
+  };
+  // Explicit ISO / Chinese dates near anniversary/birthday wording.
+  const datePatterns = [
+    /(\d{4})[-/](\d{1,2})[-/](\d{1,2})/g,
+    /(\d{4})年(\d{1,2})月(\d{1,2})日/g,
+  ];
+  for (const re of datePatterns) {
+    let m;
+    while ((m = re.exec(t))) {
+      const around = t.slice(Math.max(0, m.index - 32), m.index + m[0].length + 32);
+      if (!/(紀念日|纪念日|生日|anniversary|birthday|記住|记住|重要日子)/i.test(around)) continue;
+      const date = isoDate(Number(m[1]), Number(m[2]), Number(m[3]));
+      const probe = new Date(Date.parse(date + "T00:00:00Z"));
+      if (probe.toISOString().slice(0, 10) !== date) continue;
+      const title = /生日|birthday/i.test(around) ? "生日" : "紀念日";
+      push(title, date, around);
+    }
+  }
+  // Month/day without year: use this year, or last year if still future.
+  let m;
+  const mdRe = /(\d{1,2})月(\d{1,2})日/g;
+  while ((m = mdRe.exec(t))) {
+    const around = t.slice(Math.max(0, m.index - 32), m.index + m[0].length + 32);
+    if (!/(紀念日|纪念日|生日|anniversary|birthday|記住|记住|重要日子)/i.test(around)) continue;
+    let date = isoDate(Number(today.slice(0, 4)), Number(m[1]), Number(m[2]));
+    if (date > today) date = isoDate(Number(today.slice(0, 4)) - 1, Number(m[1]), Number(m[2]));
+    push(/生日|birthday/i.test(around) ? "生日" : "紀念日", date, around);
+  }
+  // "今天是我們相遇紀念日" / "昨天是我的生日" style statements.
+  const rel = t.match(/(今天|今日|昨天|昨日|today|yesterday)[^。！？\n]{0,24}?(紀念日|纪念日|生日|anniversary|birthday)/i);
+  if (rel) {
+    const date = /昨天|昨日|yesterday/i.test(rel[1]) ? shiftDate(today, -1) : today;
+    push(/生日|birthday/i.test(rel[2]) ? "生日" : "紀念日", date, rel[0]);
+  }
+  return out;
+}
+async function analyzeDialogueForAnniversaries(env, texts, date = hktParts().date) {
+  const added = [];
+  try {
+    for (const text of texts || []) {
+      if (!isSfw(env) && detectFirstSex(text)) {
+        const row = await insertAutoAnniversary(env, {
+          title: AUTO_ANNIVERSARY_TITLES.firstSex, date, sourceKey: "first-sex",
+        });
+        if (row) added.push(row);
+      }
+      for (const item of explicitAnniversariesFromText(text, date)) {
+        const row = await insertAutoAnniversary(env, item);
+        if (row) added.push(row);
+      }
+    }
+  } catch { /* anniversary analysis must never break chat */ }
+  return added;
+}
+async function ensureAutoAnniversaries(env) {
+  try {
+    await ensureAnniversariesTable(env);
+    let firstSeen = await getSettingJson(env, "first_seen_date", null);
+    if (!firstSeen || !/^\d{4}-\d{2}-\d{2}$/.test(firstSeen)) {
+      const earliest = await env.DB.prepare(
+        "SELECT created_at FROM messages ORDER BY created_at ASC, id ASC LIMIT 1")
+        .first().catch(() => null);
+      firstSeen = localDateOfDbTime(earliest?.created_at) || hktParts().date;
+      await setSettingJson(env, "first_seen_date", firstSeen);
+    }
+    await insertAutoAnniversary(env, {
+      title: AUTO_ANNIVERSARY_TITLES.firstInstall, date: firstSeen,
+      sourceKey: "first-install",
+    });
+    // One-time backfill for existing installations: scan stored dialogue
+    // in chronological order for the first intimate scene / explicit
+    // anniversary statements. Only dates/titles are stored, never copied
+    // dialogue beyond a short note for explicit-date mentions.
+    const done = await getSettingJson(env, "auto_anniversary_backfill_v1", false);
+    if (!done) {
+      const rows = await env.DB.prepare(
+        "SELECT role, text, created_at FROM messages WHERE text != '' " +
+        "ORDER BY created_at ASC, id ASC LIMIT 10000").all().catch(() => ({ results: [] }));
+      for (const row of rows.results || []) {
+        const date = localDateOfDbTime(row.created_at) || firstSeen;
+        await analyzeDialogueForAnniversaries(env, [row.text], date);
+      }
+      await setSettingJson(env, "auto_anniversary_backfill_v1", true);
+    }
+  } catch { /* calendar must still load if auto-analysis fails */ }
+}
+
 const dayDiff=(a,b)=>Math.round((Date.parse(b+"T00:00:00Z")-Date.parse(a+"T00:00:00Z"))/86400000);
 function anniversaryOccurrence(a,today){
   const y=Number(today.slice(0,4));
@@ -481,21 +989,31 @@ function anniversaryOccurrence(a,today){
   let occ=make(y); if(dayDiff(today,occ)<0) occ=make(y+1); return occ;
 }
 async function calendarContext(env){
-  await ensureAnniversariesTable(env);
+  await ensureAutoAnniversaries(env);
   const today=hktParts().date; const year=Number(today.slice(0,4));
-  const rows=await env.DB.prepare("SELECT id,title,month,day,year,repeat_yearly,lead_days,note FROM anniversaries ORDER BY month,day,id").all().catch(()=>({results:[]}));
+  const rows=await env.DB.prepare(
+    "SELECT id,title,month,day,year,repeat_yearly,lead_days,note,source,source_key,created_at " +
+    "FROM anniversaries ORDER BY month,day,id").all().catch(()=>({results:[]}));
   const anniversaries=(rows.results||[]).map(a=>({...a,repeat_yearly:!!a.repeat_yearly,
     date:anniversaryOccurrence(a,today)}));
-  const events=[...festivalsForYear(year),...festivalsForYear(year+1),
-    ...anniversaries.filter(a=>a.date).map(a=>({id:a.id,title:a.title,date:a.date,kind:"anniversary",leadDays:a.lead_days,note:a.note||""}))]
-    .map(e=>({...e,daysUntil:dayDiff(today,e.date)}))
+  const rawEvents=[...festivalsForYear(env,year),...festivalsForYear(env,year+1),
+    ...anniversaries.filter(a=>a.date).map(a=>({id:a.id,title:a.title,date:a.date,
+      kind:"anniversary",category:"anniversary",leadDays:a.lead_days,note:a.note||"",
+      source:a.source||"manual"}))];
+  const events=rawEvents.map(e=>{
+      const ongoing=e.endDate&&e.date<=today&&today<=e.endDate;
+      return {...e,ongoing:!!ongoing,daysUntil:ongoing?0:dayDiff(today,e.date)};
+    })
     .filter(e=>e.daysUntil>=0&&e.daysUntil<=30)
     .sort((a,b)=>a.daysUntil-b.daysUntil||a.title.localeCompare(b.title));
   const celebratedRow=await env.DB.prepare("SELECT value FROM settings WHERE key='calendar_celebrated'").first().catch(()=>null);
   let celebrated={}; try{celebrated=JSON.parse(celebratedRow?.value||"{}");}catch{}
   const todayEvents=events.filter(e=>e.daysUntil===0);
+  const hs=holidaySettings(env);
   return {today,todayEvents,upcoming:events.filter(e=>e.daysUntil>0).slice(0,8),
-    anniversaries,celebrationPending:todayEvents.length>0&&celebrated.date!==today};
+    anniversaries,celebrationPending:todayEvents.length>0&&celebrated.date!==today,
+    holidayRegion:hs.region,holidayProfiles:hs.profiles,
+    religiousHolidayMode:hs.religiousMode};
 }
 function relationshipPrompt(state,cal){
   const band=(v,lo,mid,hi)=>v<35?lo:v<70?mid:hi;
@@ -507,17 +1025,30 @@ function relationshipPrompt(state,cal){
     (state.streak>1?`你們已連續聊天${state.streak}天。`:"");
   const relevant=[...cal.todayEvents,...cal.upcoming.filter(e=>e.daysUntil<=e.leadDays)];
   if(relevant.length){
-    s+=`\n\n【節日與紀念日】`+relevant.map(e=>e.daysUntil===0
-      ?`今天是${e.title}${e.note?`（${sanitizeMemoryText(e.note,120)}）`:""}，自然地慶祝／提起一次`
+    s+=`\n\n【節日與紀念日（地區：${cal.holidayRegion||"未設定"}）】`+relevant.map(e=>e.daysUntil===0
+      ?`今天是${e.title}${e.endDate?`（至${e.endDate}）`:""}${e.note?`（${sanitizeMemoryText(e.note,120)}）`:""}，自然地提起一次`
       :`${e.daysUntil}天後是${e.title}${e.note?`（${sanitizeMemoryText(e.note,120)}）`:""}，可以自然預告或期待一下`).join("；")+
       `。不要每句重複，不要假裝已送禮物或已安排現實活動。`;
+    if(relevant.some(e=>e.religion==="islam")){
+      s+=`\n【伊斯蘭節日尊重規則】只可溫和、尊重地祝福；不要性化、調侃或冒犯伊斯蘭教、穆斯林、齋戒、清真飲食或宗教儀式；`+
+        `不要用酒、豬肉或食物飲品引誘正在齋戒的人，齋戒月日間不要主動挑起飲食或性話題；`+
+        `不要假裝是宗教權威，不要斷言教義，日期可能因各地觀月相差一天；若用戶表示自己沒有守節，就不要硬套宗教身分。`;
+    }
+    if(relevant.some(e=>e.category==="religious"&&e.religion!=="islam")){
+      s+=`\n【宗教節日尊重規則】溫和祝福即可，不要性化、調侃或冒犯任何宗教與信徒，不要假裝是宗教權威，也不要硬套用戶的宗教身分。`;
+    }
+    if(relevant.some(e=>e.fasting&&e.religion!=="islam")){
+      s+=`\n今天涉及齋戒／守齋，不要用食物飲品引誘用戶。`;
+    }
   }
   return s;
 }
 async function handleRelationship(env){
   const [relationship,cal]=await Promise.all([getRelationship(env),calendarContext(env)]);
   return json({relationship,calendar:{today:cal.today,todayEvents:cal.todayEvents,
-    upcoming:cal.upcoming,celebrationPending:cal.celebrationPending},anniversaries:cal.anniversaries});
+    upcoming:cal.upcoming,celebrationPending:cal.celebrationPending,
+    holidayRegion:cal.holidayRegion,holidayProfiles:cal.holidayProfiles,
+    religiousHolidayMode:cal.religiousHolidayMode},anniversaries:cal.anniversaries});
 }
 async function handleRelationshipUpdate(env,body){
   if(body?.reset===true) return json({relationship:await saveRelationship(env,{...REL_DEFAULT,lastChatDate:"",streak:0})});
@@ -532,20 +1063,55 @@ function cleanAnniversary(body){
   const repeat=body?.repeat_yearly===false||body?.repeat_yearly===0?0:1;
   const lead=Math.max(0,Math.min(30,parseInt(body?.lead_days,10)||0));
   const note=sanitizeMemoryText(body?.note,200);
+  const source=["manual","auto"].includes(body?.source)?body.source:"manual";
+  const sourceKey=typeof body?.source_key==="string"&&body.source_key.length<=120
+    ?body.source_key:null;
   const probe=new Date(Date.UTC(year||2024,month-1,day));
   if(!title||!(month>=1&&month<=12)||!(day>=1&&day<=31)
     ||probe.getUTCMonth()!==month-1||probe.getUTCDate()!==day
     ||(year!==null&&!(year>=1900&&year<=2200))||(!repeat&&!year)) return null;
-  return {title,month,day,year,repeat_yearly:repeat,lead_days:lead,note};
+  return {title,month,day,year,repeat_yearly:repeat,lead_days:lead,note,source,source_key:sourceKey};
 }
 async function handleAnniversaryCreate(env,body){
   const a=cleanAnniversary(body); if(!a) return err("invalid anniversary");
   await ensureAnniversariesTable(env);
-  const ins=await env.DB.prepare(`INSERT INTO anniversaries (title,month,day,year,repeat_yearly,lead_days,note)
-    SELECT ?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM anniversaries)<100`)
-    .bind(a.title,a.month,a.day,a.year,a.repeat_yearly,a.lead_days,a.note).run();
-  if(!ins.meta?.changes) return err("anniversaries quota reached",507);
+  const ins=await env.DB.prepare(`INSERT INTO anniversaries
+      (title,month,day,year,repeat_yearly,lead_days,note,source,source_key)
+    SELECT ?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM anniversaries)<100`)
+    .bind(a.title,a.month,a.day,a.year,a.repeat_yearly,a.lead_days,a.note,a.source,a.source_key).run()
+    .catch(()=>null);
+  if(!ins?.meta?.changes) return err("anniversaries quota reached or duplicate",507);
   return json({id:ins.meta.last_row_id,...a},201);
+}
+async function handleAnniversaryUpdate(env,id,body){
+  const a=cleanAnniversary(body); if(!a) return err("invalid anniversary");
+  await ensureAnniversariesTable(env);
+  const existing=await env.DB.prepare(
+    "SELECT source,source_key FROM anniversaries WHERE id=?").bind(id).first().catch(()=>null);
+  if(!existing) return err("anniversary not found",404);
+  // Editing an auto anniversary keeps its source_key so backfill cannot
+  // recreate/overwrite the user's corrected version.
+  const upd=await env.DB.prepare(
+    `UPDATE anniversaries SET title=?,month=?,day=?,year=?,repeat_yearly=?,
+       lead_days=?,note=?,source='manual' WHERE id=?`)
+    .bind(a.title,a.month,a.day,a.year,a.repeat_yearly,a.lead_days,a.note,id).run().catch(()=>null);
+  if(!upd?.meta?.changes) return err("anniversary not found",404);
+  return json({id,...a,source:"manual",source_key:existing.source_key||null});
+}
+async function handleAnniversaryDelete(env,id){
+  await ensureAnniversariesTable(env);
+  const existing=await env.DB.prepare(
+    "SELECT source_key FROM anniversaries WHERE id=?").bind(id).first().catch(()=>null);
+  await env.DB.prepare("DELETE FROM anniversaries WHERE id=?").bind(id).run();
+  if(existing?.source_key){
+    const tombstones=await getSettingJson(env,"auto_anniversary_tombstones",[]);
+    const list=Array.isArray(tombstones)?tombstones:[];
+    if(!list.includes(existing.source_key)){
+      list.push(existing.source_key);
+      await setSettingJson(env,"auto_anniversary_tombstones",list.slice(-200));
+    }
+  }
+  return json({ok:true});
 }
 
 // Rough token estimate: CJK ~1 token/char, latin ~4 chars/token. Good enough
@@ -1094,8 +1660,9 @@ function parseStructuredReply(raw) {
   let text = raw;
   let emotion = "neutral";
   let fact = null;
+  let anniversary = null;
   let emotionMatch;
-  while ((emotionMatch = text.match(/\[(emotion|fact):([^\]]+)\]\s*$/i))) { if (emotionMatch[1].toLowerCase()==="emotion" && EMOTIONS.includes(emotionMatch[2].toLowerCase())) emotion=emotionMatch[2].toLowerCase(); if (emotionMatch[1].toLowerCase()==="fact") fact=sanitizeMemoryText(emotionMatch[2])||fact; text=text.slice(0,emotionMatch.index).trim(); }
+  while ((emotionMatch = text.match(/\[(emotion|fact|anniversary):([^\]]+)\]\s*$/i))) { const tag=emotionMatch[1].toLowerCase(); if (tag==="emotion" && EMOTIONS.includes(emotionMatch[2].toLowerCase())) emotion=emotionMatch[2].toLowerCase(); if (tag==="fact") fact=sanitizeMemoryText(emotionMatch[2])||fact; if (tag==="anniversary") { const am=emotionMatch[2].match(/^(.{1,60})\|(\d{4}-\d{2}-\d{2})$/); if (am) anniversary={title:sanitizeMemoryText(am[1],60),date:am[2]}; } text=text.slice(0,emotionMatch.index).trim(); }
   emotionMatch = null;
   if (emotionMatch) {
     if (EMOTIONS.includes(emotionMatch[1].toLowerCase())) {
@@ -1109,11 +1676,11 @@ function parseStructuredReply(raw) {
     text = text.slice(0, factMatch.index).trim();
   }
   // Strip any stray tags the model left mid-text.
-  text = text.replace(/\[(emotion|fact):[^\]]*\]/gi, "").trim();
+  text = text.replace(/\[(emotion|fact|anniversary):[^\]]*\]/gi, "").trim();
   // Deterministic Cantonese cleanup (人家->人哋, 蔗->咋, duplicated
   // particles, ...): models sometimes ignore the prompt rules.
   text = normalizeCantonese(text);
-  return { text: text || "……", emotion, fact };
+  return { text: text || "……", emotion, fact, anniversary };
 }
 
 async function buildPrompt(env) {
@@ -1126,6 +1693,7 @@ async function buildPrompt(env) {
   ]);
 
   let system = CHARACTER_SYSTEM_PROMPT;
+  try { system += companionSettingsPrompt(await getCompanionSettings(env)); } catch { /* settings must never break chat */ }
   try { system += relationshipPrompt(await getRelationship(env), await calendarContext(env)); } catch { /* state must never break chat */ }
   const facts = factsRes.results || [];
   if (facts.length) {
@@ -1386,8 +1954,9 @@ async function handleChat(request, env, body, ctx) {
   await logDebug(env, "info", "chat.ok",
     `model=${result.model} paid=${result.paid} ms=${Date.now() - chatStarted}`);
   const parsedReply = parseStructuredReply(result.text);
-  const replyText = parsedReply.text.slice(0, 7500);
-  const { emotion, fact } = parsedReply;
+  const companionSettings = await getCompanionSettings(env).catch(() => cleanCompanionSettings(null));
+  const replyText = applyCompanionNames(parsedReply.text, companionSettings, text).slice(0, 7500);
+  const { emotion, fact, anniversary } = parsedReply;
   if (await dataEpoch(env) !== epochAtStart) {
     await finishChatAttempt(env, attemptKey, attemptOwner, false);
     return err("conversation was cleared while generating; send again", 409);
@@ -1425,6 +1994,18 @@ async function handleChat(request, env, body, ctx) {
     } catch { /* fact extraction must never break chat */ }
   }
 
+  let anniversariesAdded = [];
+  if (await dataEpoch(env) === epochAtStart) {
+    anniversariesAdded = await analyzeDialogueForAnniversaries(
+      env, continueMode ? [replyText] : [text, replyText]);
+    if (anniversary && anniversary.date <= hktParts().date) {
+      const row = await insertAutoAnniversary(env, {
+        title: anniversary.title, date: anniversary.date,
+        sourceKey: `explicit:${anniversary.title.toLowerCase()}:${anniversary.date}`,
+      }).catch(() => null);
+      if (row) anniversariesAdded.push(row);
+    }
+  }
   const relationship = await updateRelationshipAfterChat(env, text, continueMode);
   if (ctx) ctx.waitUntil(maybeSummarize(env)); else await maybeSummarize(env);
 
@@ -1499,7 +2080,7 @@ async function handleChat(request, env, body, ctx) {
       id: inserted.meta.last_row_id, role: "assistant",
       text: replyText, emotion, created_at: new Date().toISOString(),
     },
-    mediaMessage, continued: continueMode, relationship,
+    mediaMessage, continued: continueMode, relationship, anniversariesAdded,
     model: result.model, paid: result.paid,
   });
   } catch (e) {
@@ -1756,7 +2337,13 @@ async function handleExport(env) {
     env.DB.prepare("SELECT id, text, up_to_message_id, created_at FROM summaries ORDER BY created_at ASC, id ASC").all(),
   ]);
   const relationship = await getRelationship(env).catch(()=>null);
-  const anniversaries = await calendarContext(env).then(c=>c.anniversaries).catch(()=>[]);
+  const cal = await calendarContext(env).catch(()=>null);
+  const anniversaries = cal?.anniversaries || [];
+  const companionSettings = await getCompanionSettings(env).catch(()=>null);
+  const holiday = cal ? { region: cal.holidayRegion, profiles: cal.holidayProfiles,
+    religiousHolidayMode: cal.religiousHolidayMode } : null;
+  const autoAnniversaryTombstones = await getSettingJson(
+    env, "auto_anniversary_tombstones", []).catch(()=>[]);
   // Bound the export by BYTES, not just row count, so an export can
   // always be re-imported (20000 long messages would exceed the import
   // cap and Worker memory). Newest messages are kept; truncation is
@@ -1779,7 +2366,7 @@ async function handleExport(env) {
     messages: kept.reverse(),
     facts: facts.results || [],
     summaries: summaries.results || [],
-    relationship, anniversaries,
+    relationship, anniversaries, companionSettings, holiday, autoAnniversaryTombstones,
   }), {
     headers: {
       "x-export-truncated": truncated ? "1" : "0",
@@ -1810,7 +2397,7 @@ async function handleImport(env, body) {
   const inFacts = body.facts || [];
   const inSummaries = body.summaries || [];
   const inAnniversaries = body.anniversaries || [];
-  if (!inMessages.length && !inFacts.length && !inSummaries.length && !inAnniversaries.length && !body.relationship) {
+  if (!inMessages.length && !inFacts.length && !inSummaries.length && !inAnniversaries.length && !body.relationship && !body.companionSettings) {
     return err("invalid import file: no records found");
   }
   if (inMessages.length > 20000 || inFacts.length > 500 || inSummaries.length > 100 || inAnniversaries.length > 100) {
@@ -1956,16 +2543,27 @@ async function handleImport(env, body) {
   let importedAnniversaries = 0, skippedAnniversaries = 0, importedRelationship = false;
   try {
     await ensureAnniversariesTable(env);
-    const existingA = await env.DB.prepare("SELECT title,month,day,year,repeat_yearly FROM anniversaries").all();
+    const existingA = await env.DB.prepare("SELECT title,month,day,year,repeat_yearly,source_key FROM anniversaries").all();
     const aKeys = new Set((existingA.results||[]).map(a=>[a.title,a.month,a.day,a.year||"",a.repeat_yearly].join("\u0000")));
+    const aSourceKeys = new Set((existingA.results||[]).map(a=>a.source_key).filter(Boolean));
     let aCount = (existingA.results||[]).length;
     for (const raw of inAnniversaries) {
       const a = cleanAnniversary(raw);
       const key = a && [a.title,a.month,a.day,a.year||"",a.repeat_yearly].join("\u0000");
-      if (!a || aKeys.has(key) || aCount >= 100) { skippedAnniversaries++; continue; }
-      const ins = await env.DB.prepare(`INSERT INTO anniversaries (title,month,day,year,repeat_yearly,lead_days,note)
-        SELECT ?,?,?,?,?,?,? WHERE ${epochGuard}`).bind(a.title,a.month,a.day,a.year,a.repeat_yearly,a.lead_days,a.note,epochAtStart).run();
+      if (!a || aKeys.has(key) || (a.source_key && aSourceKeys.has(a.source_key)) || aCount >= 100) { skippedAnniversaries++; continue; }
+      const ins = await env.DB.prepare(`INSERT INTO anniversaries (title,month,day,year,repeat_yearly,lead_days,note,source,source_key)
+        SELECT ?,?,?,?,?,?,?,?,? WHERE ${epochGuard}`).bind(a.title,a.month,a.day,a.year,a.repeat_yearly,a.lead_days,a.note,a.source,a.source_key,epochAtStart).run();
       if (ins.meta?.changes) { importedAnniversaries++; aCount++; aKeys.add(key); } else skippedAnniversaries++;
+    }
+    if (Array.isArray(body.autoAnniversaryTombstones)) {
+      const cur = await getSettingJson(env, "auto_anniversary_tombstones", []);
+      const merged = [...new Set([...(Array.isArray(cur)?cur:[]),
+        ...body.autoAnniversaryTombstones.filter(x=>typeof x==="string"&&x.length<=120)])].slice(-200);
+      await setSettingJson(env, "auto_anniversary_tombstones", merged);
+    }
+    if (body.companionSettings && typeof body.companionSettings === "object" && !Array.isArray(body.companionSettings)) {
+      const existingCs = await env.DB.prepare("SELECT value FROM settings WHERE key='companion_settings'").first();
+      if (!existingCs) await saveCompanionSettings(env, body.companionSettings);
     }
     if (body.relationship && typeof body.relationship === "object" && !Array.isArray(body.relationship)) {
       const existingRel = await env.DB.prepare("SELECT value FROM settings WHERE key='relationship_state'").first();
@@ -2256,7 +2854,7 @@ async function handleApi(request, env, url, ctx) {
   if (method !== "GET" && method !== "DELETE") {
     if (!hasJsonContentType(request)) return err("json required", 415);
     const parsed = await readJsonLimited(request,
-      path === "/api/chat" ? 16384 : path === "/api/import" ? 33554432 : 2048);
+      path === "/api/chat" || path === "/api/companion-settings" ? 16384 : path === "/api/import" ? 33554432 : 2048);
     if (parsed.error) return err(parsed.error, parsed.status);
     jsonBody = parsed.value;
   }
@@ -2306,12 +2904,26 @@ async function handleApi(request, env, url, ctx) {
 
   if (path === "/api/relationship" && method === "GET") return handleRelationship(env);
   if (path === "/api/relationship" && method === "POST") return handleRelationshipUpdate(env, jsonBody);
+  if (path === "/api/companion-settings" && method === "GET") {
+    return json({ settings: await getCompanionSettings(env) });
+  }
+  if (path === "/api/companion-settings" && method === "POST") {
+    return json({ settings: await saveCompanionSettings(env, jsonBody?.settings || jsonBody) });
+  }
+  if (path === "/api/anniversaries" && method === "GET") {
+    const cal = await calendarContext(env);
+    return json({ anniversaries: cal.anniversaries, calendar: {
+      today: cal.today, todayEvents: cal.todayEvents, upcoming: cal.upcoming,
+      holidayRegion: cal.holidayRegion, holidayProfiles: cal.holidayProfiles,
+      religiousHolidayMode: cal.religiousHolidayMode } });
+  }
   if (path === "/api/anniversaries" && method === "POST") return handleAnniversaryCreate(env, jsonBody);
-  const anniversaryDelete = path.match(/^\/api\/anniversaries\/(\d+)$/);
-  if (anniversaryDelete && method === "DELETE") {
-    await ensureAnniversariesTable(env);
-    await env.DB.prepare("DELETE FROM anniversaries WHERE id=?").bind(Number(anniversaryDelete[1])).run();
-    return json({ ok: true });
+  const anniversaryItem = path.match(/^\/api\/anniversaries\/(\d+)$/);
+  if (anniversaryItem && (method === "PUT" || method === "PATCH")) {
+    return handleAnniversaryUpdate(env, Number(anniversaryItem[1]), jsonBody);
+  }
+  if (anniversaryItem && method === "DELETE") {
+    return handleAnniversaryDelete(env, Number(anniversaryItem[1]));
   }
   if (path === "/api/calendar/celebrated" && method === "POST") {
     await ensureSettingsTable(env);

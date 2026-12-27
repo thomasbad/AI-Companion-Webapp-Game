@@ -11,7 +11,7 @@
 <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png">
 <style>#scene{position:absolute!important;inset:0!important;height:100dvh!important}#app{position:fixed!important;inset:0!important;height:100dvh!important}#scene .scene-bg{display:block!important;opacity:1!important;visibility:visible!important;z-index:0!important}#scene .char-wrap{display:block!important;opacity:1!important;visibility:visible!important;z-index:2!important}#scene #char-gl{opacity:1!important;visibility:visible!important}#scene .char-wrap{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;transform:none!important;filter:none!important}#scene .char-img{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;filter:none!important}#scene .scene-glow,#scene .wing-glow,#scene .scene-vignette,#scene .hug-glow{display:none!important;opacity:0!important;background:none!important;box-shadow:none!important}#scene .particles,#scene .fx-layer{background:transparent!important;z-index:6!important;pointer-events:none!important}#scene .char-wrap{z-index:5!important}</style>
-<link rel="stylesheet" href="/styles.css?v=110">
+<link rel="stylesheet" href="/styles.css?v=111">
 </head>
 <body>
 
@@ -32,7 +32,7 @@
 <div id="app" class="hidden">
   <!-- Immersive scene: Companion IS the screen -->
   <div id="scene" class="scene emotion-neutral">
-    <img id="scene-bg" class="scene-bg" src="/assets/bedroom-bg.webp?v=110" alt="" aria-hidden="true">
+    <img id="scene-bg" class="scene-bg" src="/assets/bedroom-bg.webp?v=111" alt="" aria-hidden="true">
     <div id="char-wrap" class="char-wrap">
       <div id="gl-wrap" class="gl-wrap">
         <canvas id="char-gl" aria-label="__COMPANION_NAME__"></canvas>
@@ -131,23 +131,15 @@
     <button id="relationship-reset" class="ghost" type="button">重設關係狀態</button>
   </section>
   <section>
-    <h3>節日與紀念日</h3>
-    <div id="calendar-box" class="status-box muted">載入中…</div>
-    <ul id="anniversaries-list" class="facts-list"></ul>
-    <div class="anniversary-form">
-      <input id="anniversary-title" type="text" placeholder="紀念日名稱，例如：我們相遇的日子" maxlength="60">
-      <div class="row">
-        <input id="anniversary-date" type="date" aria-label="紀念日日期">
-        <input id="anniversary-lead" type="number" min="0" max="30" value="3" aria-label="提前提醒天數" title="提前提醒天數">
-      </div>
-      <input id="anniversary-note" type="text" placeholder="備註（可留空）" maxlength="200">
-      <label class="check-row"><input id="anniversary-repeat" type="checkbox" checked> 每年重複</label>
-      <button id="anniversary-add" class="primary small" type="button">加入紀念日</button>
-    </div>
+    <button id="companion-settings-open" class="ghost companion-settings-btn" type="button">伴侶設置</button>
   </section>
   <section>
-    <h3>記憶</h3>
-    <button id="memory-open" class="ghost" type="button">__COMPANION_NAME__記得的事</button>
+    <h3>節日與紀念日</h3>
+    <div id="calendar-box" class="status-box muted">載入中…</div>
+    <div class="row memory-anniversary-row">
+      <button id="memory-open" class="ghost" type="button">記憶</button>
+      <button id="anniversary-open" class="ghost" type="button">紀念日</button>
+    </div>
   </section>
   <section>
     <h3>資料</h3>
@@ -160,10 +152,10 @@
 </div>
 <div id="drawer-backdrop" class="backdrop hidden"></div>
 <!-- Memory page -->
-<div id="memory-page" class="memory-page hidden" role="dialog" aria-modal="true" aria-label="__COMPANION_NAME__記得的事">
+<div id="memory-page" class="memory-page hidden" role="dialog" aria-modal="true" aria-label="記憶">
   <div class="drawer-head">
     <button id="memory-back" class="icon-btn" type="button" aria-label="返回設定">←</button>
-    <h2>__COMPANION_NAME__記得的事</h2>
+    <h2>記憶</h2>
     <button id="memory-close" class="icon-btn" type="button" aria-label="關閉">✕</button>
   </div>
   <ul id="facts-list" class="facts-list"></ul>
@@ -174,6 +166,46 @@
 </div>
 
 
+<!-- Anniversary page -->
+<div id="anniversary-page" class="memory-page hidden" role="dialog" aria-modal="true" aria-label="紀念日">
+  <div class="drawer-head">
+    <button id="anniversary-back" class="icon-btn" type="button" aria-label="返回設定">←</button>
+    <h2>紀念日</h2>
+    <button id="anniversary-close" class="icon-btn" type="button" aria-label="關閉">✕</button>
+  </div>
+  <p class="muted">她會從對話自動記住首次安裝、首次親密與你明說的重要日子；你也可以在這裡查看、增加、刪除或修改。</p>
+  <ul id="anniversaries-list" class="facts-list"></ul>
+  <div class="anniversary-form">
+    <input id="anniversary-title" type="text" placeholder="紀念日名稱，例如：我們相遇的日子" maxlength="60">
+    <div class="row">
+      <input id="anniversary-date" type="date" aria-label="紀念日日期">
+      <input id="anniversary-lead" type="number" min="0" max="30" value="3" aria-label="提前提醒天數" title="提前提醒天數">
+    </div>
+    <input id="anniversary-note" type="text" placeholder="備註（可留空）" maxlength="200">
+    <label class="check-row"><input id="anniversary-repeat" type="checkbox" checked> 每年重複</label>
+    <div class="row">
+      <button id="anniversary-add" class="primary small" type="button">加入紀念日</button>
+      <button id="anniversary-cancel-edit" class="ghost small hidden" type="button">取消修改</button>
+    </div>
+  </div>
+</div>
+<!-- Companion settings page -->
+<div id="companion-settings-page" class="memory-page hidden" role="dialog" aria-modal="true" aria-label="伴侶設置">
+  <div class="drawer-head">
+    <button id="companion-settings-back" class="icon-btn" type="button" aria-label="返回設定">←</button>
+    <h2>伴侶設置</h2>
+    <button id="companion-settings-close" class="icon-btn" type="button" aria-label="關閉">✕</button>
+  </div>
+  <div class="companion-settings-form">
+    <label>性格<textarea id="companion-personality" rows="4" maxlength="2000" placeholder="例如：溫柔黏人、有一點醋意、喜歡撒嬌"></textarea></label>
+    <label>人物設定<textarea id="companion-character" rows="7" maxlength="4000" placeholder="身份、關係、外貌、背景、邊界等人物設定"></textarea></label>
+    <label>自稱（可多個，每行一個）<textarea id="companion-self-names" rows="3" placeholder="人家"></textarea></label>
+    <label>點稱呼你（可多個，每行一個）<textarea id="companion-address-names" rows="3" placeholder="老公"></textarea></label>
+    <p class="muted">自稱或稱呼多於一個時，她會依上下文自然隨機選用。</p>
+    <button id="companion-settings-save" class="primary" type="button">儲存</button>
+  </div>
+</div>
+
 <div id="toast" class="toast hidden">
   <span id="toast-text"></span>
   <button id="toast-retry" class="small primary hidden">重試</button>
@@ -183,6 +215,6 @@
     <div class="recall-head"><span>回想模式</span><button id="recall-close" class="icon-btn" aria-label="關閉回想">✕</button></div>
     <div id="recall-grid" class="recall-grid"></div>
   </div>
-<script src="/app.js?v=110"></script>
+<script src="/app.js?v=111"></script>
 </body>
 </html>

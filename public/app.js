@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v110";
+const APP_VERSION = "v111";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -306,6 +306,9 @@ function showLogin() { authGeneration++;
   const comp = $("composer-input"); if (comp) comp.value = "";
   const facts = $("facts-list"); if (facts) facts.innerHTML = "";
   const factInput = $("fact-input"); if (factInput) factInput.value = "";
+  for (const id of ["anniversaries-list"]) { const el=$(id); if(el) el.innerHTML=""; }
+  for (const id of ["anniversary-title","anniversary-date","anniversary-note","companion-personality","companion-character","companion-self-names","companion-address-names"]) { const el=$(id); if(el) el.value=""; }
+  try { savedCompanionSettings=null; editingAnniversaryId=null; } catch(e) {}
   const status = $("status-box"); if (status) status.textContent = "";
   const toastEl = $("toast"); if (toastEl) toastEl.classList.add("hidden");
   const toastText = $("toast-text"); if (toastText) toastText.textContent = "";
@@ -326,7 +329,7 @@ function showLogin() { authGeneration++;
     if (!fb.src.endsWith(pub)) fb.src = pub;
   }
   lastFailed = null;
-  for (const id of ["recall-gallery","viewer","polaroid","drawer","drawer-backdrop","memory-page","history-backdrop","settings-sheet"]) {
+  for (const id of ["recall-gallery","viewer","polaroid","drawer","drawer-backdrop","memory-page","anniversary-page","companion-settings-page","history-backdrop","settings-sheet"]) {
     const el = $(id); if (el) el.classList.add("hidden");
   }
   const hs = $("history-sheet");
@@ -1582,6 +1585,9 @@ async function sendMessage(text, clientId, continueMode = false) {
     lastReplyAt = Date.now(); sayLine(data.reply.text || ""); detectSexMode(continueMode ? "" : text,data.reply.text||""); if (hasAction(data.reply.text)) reactToAction();
     sceneEl.classList.remove("bounce"); void sceneEl.offsetWidth; sceneEl.classList.add("bounce");
     if (data.relationship) renderRelationship(data.relationship);
+    if (data.anniversariesAdded && data.anniversariesAdded.length) {
+      toast(`她記住了紀念日：${data.anniversariesAdded.map(a=>a.title).join("、")}`, false);
+    }
     if (data.mediaMessage) { renderMessage(data.mediaMessage); queuePolaroid(data.mediaMessage); }
     scrollToBottom();
   } catch (e) {
@@ -1759,17 +1765,57 @@ function renderRelationship(state){
 function renderCalendar(data){
   const box=$("calendar-box"); if(!box||!data?.calendar) return; box.classList.remove("muted"); box.innerHTML="";
   const lines=[];
+  if(data.calendar.holidayRegion) lines.push(`地區：${data.calendar.holidayRegion}（${(data.calendar.holidayProfiles||[]).join("、")}）`);
   for(const e of data.calendar.todayEvents||[]) lines.push(`今天：${e.title}${e.note?`（${e.note}）`:""}`);
   for(const e of (data.calendar.upcoming||[]).slice(0,5)) lines.push(`${e.daysUntil} 天後（${e.date}）：${e.title}`);
-  if(!lines.length) lines.push("未來 30 天沒有節日或紀念日。");
+  if(lines.length<=(data.calendar.holidayRegion?1:0)) lines.push("未來 30 天沒有節日或紀念日。");
   lines.forEach((line,i)=>{if(i)box.appendChild(document.createElement("br"));box.appendChild(document.createTextNode(line));});
-  const list=$("anniversaries-list"); list.innerHTML="";
-  for(const a of data.anniversaries||[]){
+  renderAnniversaries(data.anniversaries||[]);
+}
+let editingAnniversaryId=null;
+function resetAnniversaryForm(){
+  editingAnniversaryId=null;
+  if($("anniversary-title")) $("anniversary-title").value="";
+  if($("anniversary-date")) $("anniversary-date").value="";
+  if($("anniversary-note")) $("anniversary-note").value="";
+  if($("anniversary-lead")) $("anniversary-lead").value="3";
+  if($("anniversary-repeat")) $("anniversary-repeat").checked=true;
+  if($("anniversary-add")) $("anniversary-add").textContent="加入紀念日";
+  $("anniversary-cancel-edit")?.classList.add("hidden");
+}
+function renderAnniversaries(listData){
+  const list=$("anniversaries-list"); if(!list) return; list.innerHTML="";
+  if(!listData.length){
+    const li=document.createElement("li"); li.className="muted";
+    li.textContent="還沒有紀念日，多聊一點她會自動記住。"; list.appendChild(li); return;
+  }
+  for(const a of listData){
     const li=document.createElement("li"); const span=document.createElement("span");
-    span.textContent=`${a.title} · ${a.date||`${a.month}/${a.day}`}${a.repeat_yearly?" · 每年":""} · 提前 ${a.lead_days} 天${a.note?` · ${a.note}`:""}`;
-    const del=document.createElement("button"); del.className="del"; del.textContent="✕"; del.setAttribute("aria-label","刪除紀念日");
-    del.addEventListener("click",async()=>{await api(`/api/anniversaries/${a.id}`,{method:"DELETE"}).catch(()=>{});loadRelationship();});
-    li.append(span,del);list.appendChild(li);
+    const original=a.year?`${a.year}-${String(a.month).padStart(2,"0")}-${String(a.day).padStart(2,"0")}`:`${a.month}/${a.day}`;
+    span.textContent=`${a.title} · ${original}${a.date&&a.date!==original?`（下次 ${a.date}）`:""}${a.repeat_yearly?" · 每年":""} · 提前 ${a.lead_days} 天${a.source==="auto"?" · 自動記住":""}${a.note?` · ${a.note}`:""}`;
+    const edit=document.createElement("button"); edit.className="edit"; edit.textContent="修改";
+    edit.setAttribute("aria-label","修改紀念日");
+    edit.addEventListener("click",()=>{
+      editingAnniversaryId=a.id;
+      $("anniversary-title").value=a.title||"";
+      $("anniversary-date").value=a.year?original:"";
+      $("anniversary-lead").value=a.lead_days??3;
+      $("anniversary-note").value=a.note||"";
+      $("anniversary-repeat").checked=!!a.repeat_yearly;
+      $("anniversary-add").textContent="儲存修改";
+      $("anniversary-cancel-edit")?.classList.remove("hidden");
+      $("anniversary-title").focus();
+    });
+    const del=document.createElement("button"); del.className="del"; del.textContent="✕";
+    del.setAttribute("aria-label","刪除紀念日");
+    del.addEventListener("click",async()=>{
+      if(!confirm(`刪除紀念日「${a.title}」？`)) return;
+      try{ await api(`/api/anniversaries/${a.id}`,{method:"DELETE"});
+        if(editingAnniversaryId===a.id) resetAnniversaryForm();
+        toast("紀念日刪除了。",false); loadRelationship();
+      }catch{ toast("刪除不了，再試一次吧。",false); }
+    });
+    li.append(span,edit,del); list.appendChild(li);
   }
 }
 async function loadRelationship(celebrate=false){
@@ -1795,13 +1841,66 @@ $("anniversary-add")?.addEventListener("click",async()=>{
   const title=$("anniversary-title").value.trim(); const date=$("anniversary-date").value;
   if(!title||!date){toast("請填紀念日名稱和日期。",false);return;}
   const [year,month,day]=date.split("-").map(Number);
+  const payload={title,month,day,year,
+    repeat_yearly:$("anniversary-repeat").checked,
+    lead_days:Number($("anniversary-lead").value)||0,
+    note:$("anniversary-note").value.trim()};
   try{
-    await api("/api/anniversaries",{method:"POST",body:JSON.stringify({title,month,day,year,
-      repeat_yearly:$("anniversary-repeat").checked,lead_days:Number($("anniversary-lead").value)||0,
-      note:$("anniversary-note").value.trim()})});
-    $("anniversary-title").value="";$("anniversary-note").value="";
-    toast("紀念日加入了，她會記住的。",false);loadRelationship();
-  }catch{toast("加入不了，請檢查名稱和日期。",false);}
+    if(editingAnniversaryId){
+      await api(`/api/anniversaries/${editingAnniversaryId}`,{method:"PUT",body:JSON.stringify(payload)});
+      toast("紀念日修改好了，她會記住的。",false);
+    }else{
+      await api("/api/anniversaries",{method:"POST",body:JSON.stringify(payload)});
+      toast("紀念日加入了，她會記住的。",false);
+    }
+    resetAnniversaryForm(); loadRelationship();
+  }catch{toast(editingAnniversaryId?"修改不了，請檢查名稱和日期。":"加入不了，請檢查名稱和日期。",false);}
+});
+$("anniversary-cancel-edit")?.addEventListener("click",resetAnniversaryForm);
+
+/* ---------- companion settings ---------- */
+let savedCompanionSettings=null;
+function fillCompanionSettings(settings){
+  if(!settings) return;
+  $("companion-personality").value=settings.personality||"";
+  $("companion-character").value=settings.characterSetting||"";
+  $("companion-self-names").value=(settings.selfNames||[]).join("\n");
+  $("companion-address-names").value=(settings.addressNames||[]).join("\n");
+}
+function readCompanionSettingsForm(){
+  const names=(id)=>$(id).value.split(/[\n,，、;；]+/).map(x=>x.trim()).filter(Boolean);
+  return {
+    personality:$("companion-personality").value.trim(),
+    characterSetting:$("companion-character").value.trim(),
+    selfNames:names("companion-self-names"),
+    addressNames:names("companion-address-names"),
+  };
+}
+async function loadCompanionSettings(){
+  const gen=authGeneration;
+  try{
+    const data=await api("/api/companion-settings"); if(gen!==authGeneration) return;
+    savedCompanionSettings=data.settings; fillCompanionSettings(savedCompanionSettings);
+  }catch{ toast("載入不了伴侶設置。",false); }
+}
+$("companion-settings-save")?.addEventListener("click",async()=>{
+  const next=readCompanionSettingsForm();
+  if(!next.selfNames.length||!next.addressNames.length){
+    toast("自稱和稱呼至少各填一個。",false); return;
+  }
+  if(!confirm("確定要儲存伴侶設置的修改嗎？")){
+    fillCompanionSettings(savedCompanionSettings);
+    toast("已還原，未儲存修改。",false); return;
+  }
+  try{
+    const data=await api("/api/companion-settings",{method:"POST",
+      body:JSON.stringify({settings:next})});
+    savedCompanionSettings=data.settings; fillCompanionSettings(savedCompanionSettings);
+    toast("伴侶設置儲存好了。",false);
+  }catch{
+    fillCompanionSettings(savedCompanionSettings);
+    toast("儲存不了，已還原原本設置。",false);
+  }
 });
 
 function openDrawer() {
@@ -1812,19 +1911,35 @@ function openDrawer() {
 function closeDrawer() {
   $("drawer").classList.add("hidden");
   $("drawer-backdrop").classList.add("hidden");
-  closeMemoryPage();
+  closeMemoryPage(); closeAnniversaryPage(); closeCompanionSettingsPage();
 }
 function openMemoryPage() {
   $("memory-page").classList.remove("hidden");
   loadFacts();
 }
 function closeMemoryPage() { $("memory-page").classList.add("hidden"); }
+function openAnniversaryPage() {
+  $("anniversary-page").classList.remove("hidden");
+  loadRelationship();
+}
+function closeAnniversaryPage() { $("anniversary-page")?.classList.add("hidden"); }
+function openCompanionSettingsPage() {
+  $("companion-settings-page").classList.remove("hidden");
+  loadCompanionSettings();
+}
+function closeCompanionSettingsPage() { $("companion-settings-page")?.classList.add("hidden"); }
 $("settings-btn").addEventListener("click", openDrawer);
 $("drawer-close").addEventListener("click", closeDrawer);
 $("drawer-backdrop").addEventListener("click", closeDrawer);
 $("memory-open").addEventListener("click", openMemoryPage);
 $("memory-back").addEventListener("click", closeMemoryPage);
 $("memory-close").addEventListener("click", closeDrawer);
+$("anniversary-open")?.addEventListener("click", openAnniversaryPage);
+$("anniversary-back")?.addEventListener("click", closeAnniversaryPage);
+$("anniversary-close")?.addEventListener("click", closeDrawer);
+$("companion-settings-open")?.addEventListener("click", openCompanionSettingsPage);
+$("companion-settings-back")?.addEventListener("click", closeCompanionSettingsPage);
+$("companion-settings-close")?.addEventListener("click", closeDrawer);
 
 async function loadStatus() {
   const gen = authGeneration;
@@ -1901,11 +2016,11 @@ $("import-file").addEventListener("change", async (e) => {
     catch { toast("這個檔案不是有效的 JSON。", false); return; }
   }
   const nMsg = Array.isArray(data?.messages) ? data.messages.length : 0;
-  const nFact = Array.isArray(data?.facts) ? data.facts.length : 0; const nSum = Array.isArray(data?.summaries) ? data.summaries.length : 0;
-  if (data && !nMsg && !nFact && !Array.isArray(data?.summaries)) {
+  const nFact = Array.isArray(data?.facts) ? data.facts.length : 0; const nSum = Array.isArray(data?.summaries) ? data.summaries.length : 0; const nAnn = Array.isArray(data?.anniversaries) ? data.anniversaries.length : 0;
+  if (data && !nMsg && !nFact && !nAnn && !data.companionSettings && !Array.isArray(data?.summaries)) {
     toast("這個檔案不是匯出紀錄格式。", false); return;
   }
-  const counts = data ? `${nMsg} 則對話、${nFact} 條記憶、${nSum} 份摘要` : "這個檔案的紀錄";
+  const counts = data ? `${nMsg} 則對話、${nFact} 條記憶、${nSum} 份摘要、${nAnn} 個紀念日` : "這個檔案的紀錄";
   if (!confirm(`匯入${counts}？會與現有紀錄合併，重複的會自動略過，不會刪除任何東西。\n注意：媒體檔案本身不包含在匯出檔裡，匯入後媒體連結會消失；已有摘要時，匯入的摘要會被略過。\n警告：匯入的記憶與摘要會進入伴侶的提示，惡意檔案可能污染她的行為——只匯入你自己信任的備份。`)) return;
   $("import-btn").disabled = true;
   const gen = authGeneration;
@@ -1950,13 +2065,13 @@ $("logout-btn").addEventListener("click", async () => {
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=109", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=111", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v110"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v111"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v109", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v111", "1"); } catch (e) {}
       location.reload();
     }
   });

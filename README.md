@@ -46,9 +46,15 @@ mode examples of what the app looks like on your phone:
 - Relationship state (mood, intimacy, energy, clinginess) that drifts
   gently with conversation and time, is visible and adjustable in
   Settings, and colours replies without guilt-tripping; plus a
-  festival & anniversary calendar (built-in Taiwan/Hong Kong/international
-  and lunar festivals to 2035, your own yearly anniversaries with lead
-  reminders) the companion naturally celebrates.
+  region-based festival & anniversary calendar (install asks your
+  country/region and which cultural/religious observances to include or
+  avoid — never inferred; Islamic holidays are handled respectfully,
+  including Ramadan fasting), anniversaries auto-remembered from
+  dialogue (first install, first intimate moment, dates you ask her to
+  remember) plus your own, all viewable/addable/editable/deletable
+  beside Memory, and a Companion settings page for personality,
+  character setting and multiple self/address names chosen
+  contextually.
 - Daily outfit rotation (random each day, change-outfit button), optional
   daily selfie and twice-weekly video deliveries from a media pool.
 - **Emotional Support mode or Secret Lover mode — you choose at install
@@ -118,9 +124,12 @@ OpenAI 相容供應商）。你的伴侶——名稱、性格、外貌、語言�
   以及傳送按鈕旁的魔法棒按鈕——無須打字，點擊後伴侶會按上文下理自行
   延續對話並作出更多後續動作。
 - 關係狀態（心情、親密度、精力、撒嬌值）隨對話與時間溫和變化，可在設定
-  查看與調整，影響回覆語氣但不會情緒勒索；另有節日與紀念日系統
-  （內置台灣／香港／國際及至 2035 年的農曆節日，可自訂每年紀念日與
-  提前提醒），伴侶會自然地慶祝與提起。
+  查看與調整，影響回覆語氣但不會情緒勒索；另有地區節日與紀念日系統
+  （安裝時詢問所在國家／地區與希望記住或避免的文化／宗教節日，絕不推測
+  宗教；伊斯蘭節日以尊重方式處理，包括齋戒月），紀念日會由對話自動
+  記住（首次安裝、首次親密、你明說要記住的日子），亦可自訂，全部可在
+  「記憶」旁的「紀念日」查看、增加、修改與刪除；設定另有「伴侶設置」
+  長按鈕，可修改性格、人物設定及多個自稱／稱呼，依上下文隨機選用。
 - 每日隨機更換服裝（附換衣按鈕），可選由媒體池派送每日自拍與每週兩段影片。
 - **安裝時選擇情感支援模式或秘密情人模式。** 情感支援模式會隱藏右側動作
   按鈕、性愛模式與回想模式。秘密情人模式（只限成人）提供露骨對話（免費模型優先

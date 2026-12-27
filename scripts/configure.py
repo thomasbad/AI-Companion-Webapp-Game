@@ -243,6 +243,53 @@ for _k, _v in (cfg.get("media_keywords") or {}).items():
         isinstance(x, str) and x.strip() and len(x) <= 40
         and not any(ord(c) < 32 or ord(c) == 127 for c in x) for x in _v), \
         f"bad media_keywords.{_k}: words must be <=40 chars without newlines/control characters (they are embedded in a JS regex)"
+# ---- region holidays: install MUST ask country/region + observances.
+# Never infer religion from region/language/name/timezone.
+_region = str(cfg.get("region_country", "")).strip().upper()
+assert re.fullmatch(r"[A-Z]{2}", _region), \
+    "region_country required: ask the user which country/region they live in (ISO 3166-1 alpha-2, e.g. HK, TW, US, MY) so the right holidays are remembered"
+assert cfg.get("region_subdivision") is None or isinstance(cfg["region_subdivision"], str), \
+    "region_subdivision must be a string (state/province/city when holidays differ locally)"
+_profiles = cfg.get("holiday_profiles")
+assert isinstance(_profiles, list) and _profiles, \
+    "holiday_profiles required: ask the user's region and which cultural/religious observances to include, then list packs (international, hk, tw, cn, sg, my, id, jp, kr, us, gb, ca, au, nz, in, islamic, christian)"
+_known_profiles = {"international","hk","tw","cn","sg","my","id","jp","kr","us","gb","ca","au","nz","in","islamic","christian"}
+assert all(isinstance(x, str) and x.lower() in _known_profiles for x in _profiles), \
+    f"holiday_profiles contains an unknown pack; known: {sorted(_known_profiles)} (use custom_holidays for unsupported places)"
+_profiles = [x.lower() for x in _profiles]
+_religious_mode = str(cfg.get("religious_holiday_mode", "respectful")).lower()
+assert _religious_mode in ("off", "respectful", "celebrate"), \
+    "religious_holiday_mode must be off/respectful/celebrate (ask which observances to include or avoid; never infer the user's religion)"
+_custom_holidays = cfg.get("custom_holidays") or []
+assert isinstance(_custom_holidays, list) and len(_custom_holidays) <= 100, \
+    "custom_holidays must be a list of at most 100 holidays"
+for _h in _custom_holidays:
+    assert isinstance(_h, dict) and isinstance(_h.get("title"), str) and _h["title"].strip() \
+        and len(_h["title"]) <= 60, "custom_holidays entries need a title (max 60 chars)"
+    _has_date = isinstance(_h.get("date"), str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", _h["date"])
+    _has_md = isinstance(_h.get("month"), int) and isinstance(_h.get("day"), int) \
+        and 1 <= _h["month"] <= 12 and 1 <= _h["day"] <= 31
+    assert _has_date or _has_md, \
+        "custom_holidays entries need date YYYY-MM-DD or month+day (from an official local calendar, never guessed)"
+    assert _h.get("category") in (None, "public", "cultural", "religious"), \
+        "custom_holidays category must be public/cultural/religious"
+    assert _h.get("religion") is None or isinstance(_h["religion"], str), \
+        "custom_holidays religion must be a string when present"
+# ---- companion settings defaults (editable later in the app)
+for _k, _max in (("personality", 2000), ("character_setting", 4000)):
+    assert cfg.get(_k) is None or (isinstance(cfg[_k], str) and len(cfg[_k]) <= _max), \
+        f"{_k} must be a string of at most {_max} chars"
+for _k in ("self_names", "address_names"):
+    _v = cfg.get(_k)
+    assert _v is None or (isinstance(_v, list) and 1 <= len(_v) <= 8
+        and all(isinstance(x, str) and x.strip() and len(x.strip()) <= 40 for x in _v)), \
+        f"{_k} must be a list of 1-8 names (multiple names are chosen contextually at random)"
+_auto_titles = cfg.get("auto_anniversary_titles") or {}
+assert isinstance(_auto_titles, dict), "auto_anniversary_titles must be an object"
+for _k in ("first_install", "first_sex"):
+    assert _auto_titles.get(_k) is None or (isinstance(_auto_titles[_k], str)
+        and _auto_titles[_k].strip() and len(_auto_titles[_k]) <= 60), \
+        f"auto_anniversary_titles.{_k} must be a short title in the dialogue language"
 _tz = str(cfg.get("timezone", "Asia/Hong_Kong"))
 assert re.fullmatch(r"[A-Za-z_]+(/[A-Za-z0-9_+-]+)+|UTC|GMT", _tz) \
     and not _tz.startswith(("posix/", "right/", "Factory", "localtime")) \
@@ -339,6 +386,16 @@ if not _is_taiwan_traditional:
         "長按圖片／影片，選擇「儲存」吧。", "刪除", "心情", "親密度", "精力", "撒嬌值",
         "關係狀態儲存不了。", "載入不了關係狀態。", "重設不了，再試一次吧。",
         "請填紀念日名稱和日期。", "加入不了，請檢查名稱和日期。", "刪除紀念日",
+        "伴侶設置", "記憶", "紀念日", "修改", "取消修改", "儲存修改",
+        "性格", "人物設定", "自稱（可多個，每行一個）", "點稱呼你（可多個，每行一個）",
+        "儲存", "確定要儲存伴侶設置的修改嗎？", "已還原，未儲存修改。",
+        "伴侶設置儲存好了。", "載入不了伴侶設置。", "自稱和稱呼至少各填一個。",
+        "她會從對話自動記住首次安裝、首次親密與你明說的重要日子；你也可以在這裡查看、增加、刪除或修改。",
+        "紀念日名稱，例如：我們相遇的日子", "紀念日日期", "提前提醒天數",
+        "備註（可留空）", "每年重複", "加入紀念日", "返回設定",
+        "例如：溫柔黏人、有一點醋意、喜歡撒嬌",
+        "身份、關係、外貌、背景、邊界等人物設定",
+        "自稱或稱呼多於一個時，她會依上下文自然隨機選用。",
     }
     if not (mode == "nsfw" and cfg.get("toy_buttons_enabled") is True):
         _required -= {"震蛋", "自慰器", "皮鞭", "嘴巴", "手指", "和__COMPANION_NAME__互動"}
@@ -434,6 +491,23 @@ def fix_index(t):
                   js_inner(cfg.get("key_limit_error", "The paid fallback is blocked by a US$0 API key limit: raise the key limit (e.g. to US$1) in your provider settings.")))
     t = t.replace("今日成人模式額度用完，聽日再傾啦。",
                   js_inner(cfg.get("paid_cap_error", "Today's paid fallback quota is used up; please try again tomorrow.")))
+    t = t.replace("__HOLIDAY_REGION__", js_inner(_region))
+    t = t.replace("__HOLIDAY_PROFILES__", js_inner(",".join(_profiles)))
+    t = t.replace("__RELIGIOUS_HOLIDAY_MODE__", js_inner(_religious_mode))
+    t = t.replace("__AUTO_FIRST_INSTALL_TITLE__",
+                  js_inner(_auto_titles.get("first_install") or "首次安裝紀念日"))
+    t = t.replace("__AUTO_FIRST_SEX_TITLE__",
+                  js_inner(_auto_titles.get("first_sex") or "首次親密紀念日"))
+    t = t.replace("__DEFAULT_PERSONALITY__", js_inner(cfg.get("personality") or ""))
+    t = t.replace("__DEFAULT_CHARACTER_SETTING__", js_inner(cfg.get("character_setting") or ""))
+    _self_names = cfg.get("self_names") or ["人家"]
+    _address_names = cfg.get("address_names") or ["老公", "主人"]
+    # The template ships two address slots; extra names are appended by
+    # replacing the whole default array literal.
+    t = t.replace('selfNames: ["__DEFAULT_SELF_NAME__"]',
+                  f"selfNames: {js(_self_names)}")
+    t = t.replace('addressNames: ["__DEFAULT_ADDRESS_NAME_1__", "__DEFAULT_ADDRESS_NAME_2__"]',
+                  f"addressNames: {js(_address_names)}")
     t = t.replace("// Companion AI companion MVP", "// AI companion (share kit)")
     return t
 patch("src/index.js", fix_index)
@@ -594,11 +668,15 @@ VIDEO_DAYS = {json.dumps(cfg.get('video_days', '3,6'))}
 DAILY_SELFIE_ENABLED = {json.dumps("0" if cfg.get('daily_selfie_enabled') is False else "1")}
 WEEKLY_VIDEO_ENABLED = {json.dumps("0" if cfg.get('weekly_video_enabled') is False else "1")}
 SFW_PAID_FALLBACK = {json.dumps("1" if cfg.get('sfw_paid_fallback') else "0")}
+HOLIDAY_REGION = {json.dumps(_region)}
+HOLIDAY_PROFILES = {json.dumps(",".join(_profiles))}
+RELIGIOUS_HOLIDAY_MODE = {json.dumps(_religious_mode)}
+CUSTOM_HOLIDAYS = {json.dumps(json.dumps(_custom_holidays, ensure_ascii=False))}
 ''', encoding="utf-8")
 
 for _f in ("public/app.js","public/index.html","src/index.js"):
     _t=(ROOT/_f).read_text()
-    assert "__COMPANION_NAME__" not in _t and "__LANG_TAG__" not in _t and "__TIMEZONE__" not in _t, f"unresolved placeholder in {_f}"
+    assert "__COMPANION_NAME__" not in _t and "__LANG_TAG__" not in _t and "__TIMEZONE__" not in _t and "__HOLIDAY_" not in _t and "__DEFAULT_" not in _t and "__AUTO_" not in _t and "__RELIGIOUS_" not in _t, f"unresolved placeholder in {_f}"
 _app=(ROOT/"public/app.js").read_text()
 assert ("const ADULT_MODE = false;" in _app) == (mode=="sfw"), "ADULT_MODE postcondition failed"
 assert ("const SEX_MODE_ENABLED = false;" in _app) == (not cfg.get("sex_mode_enabled")), "SEX_MODE_ENABLED mapping failed"

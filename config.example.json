@@ -93,5 +93,25 @@
   "weekly_video_enabled": true,
   "sfw_paid_fallback": false,
   "extra_nsfw_keywords": [],
-  "extra_refusal_phrases": []
+  "extra_refusal_phrases": [],
+  "region_country": "US",
+  "region_subdivision": "",
+  "holiday_profiles": [
+    "us",
+    "international"
+  ],
+  "religious_holiday_mode": "respectful",
+  "custom_holidays": [],
+  "personality": "Warm, clingy and teasing; gentle in daily chat, obedient and eager to please in intimate moments.",
+  "character_setting": "Adult companion and girlfriend; replace with the user's chosen identity, relationship, appearance, background and boundaries.",
+  "self_names": [
+    "I"
+  ],
+  "address_names": [
+    "darling"
+  ],
+  "auto_anniversary_titles": {
+    "first_install": "First installation anniversary",
+    "first_sex": "First intimate anniversary"
+  }
 }

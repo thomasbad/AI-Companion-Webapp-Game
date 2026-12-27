@@ -369,3 +369,14 @@ input:focus, textarea:focus { border-color: var(--pink); }
 .anniversary-form{display:flex;flex-direction:column;gap:.5rem;margin-top:.7rem}
 .anniversary-form input[type=text],.anniversary-form input[type=date],.anniversary-form input[type=number]{min-width:0}
 .check-row{display:flex;align-items:center;gap:.45rem;font-size:.92rem}
+
+/* companion settings + anniversary page */
+.companion-settings-btn{width:100%;min-height:52px;font-size:1rem;font-weight:600}
+.memory-anniversary-row{display:grid;grid-template-columns:1fr 1fr;gap:.5rem}
+.memory-anniversary-row .ghost{margin-top:0}
+.facts-list .edit{background:none;color:var(--pink);font-size:.9rem;padding:.2rem;min-height:36px;min-width:44px}
+.companion-settings-form{display:flex;flex-direction:column;gap:1rem}
+.companion-settings-form label{display:flex;flex-direction:column;gap:.45rem;color:var(--pink);font-weight:600}
+.companion-settings-form textarea{width:100%;resize:vertical;color:var(--text)}
+.companion-settings-form .primary{width:100%;min-height:50px}
+.anniversary-form .row .primary,.anniversary-form .row .ghost{flex:1;margin-top:0}

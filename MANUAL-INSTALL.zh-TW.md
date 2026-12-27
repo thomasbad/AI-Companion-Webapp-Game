@@ -77,6 +77,10 @@ cp config.example.json config.json
 | `summary_prompt` / `memory_heading` / `summary_heading` / `old_summary_label` / `recent_label` / `user_label` / `key_limit_error` / `paid_cap_error` | 摘要、記憶標題與付費後備錯誤訊息的在地化文字；請以對話語言填寫，否則使用英文預設 |
 | `timezone` / `selfie_time` / `video_days` | 時區、自拍派送時間（如 `22:00`）、影片派送星期（如 `"3,6"` = 星期三、六） |
 | `worker_name` / `database_name` / `database_id` | Worker 與 D1 名稱；`database_id` 在第 4 節建立 D1 後填入 |
+| `region_country` / `region_subdivision` / `holiday_profiles` | **必填。** 詢問使用者所在國家／地區（ISO alpha-2，如 `HK`、`MY`、`US`）、節日因地而異時的州／省／城市，以及希望記住或避免的文化／宗教節日——絕不推測宗教。節日包：international、hk、tw、cn、sg、my、id、jp、kr、us、gb、ca、au、nz、in、islamic、christian |
+| `religious_holiday_mode` / `custom_holidays` | `respectful`（預設）／`celebrate`／`off`。伊斯蘭節日只作尊重問候：不性化、不嘲諷，齋戒月日間不以食物、飲品、酒精、豬肉或性誘惑，不宣稱宗教權威，並註明日期可能因觀月相差一日。`custom_holidays`（最多 100）涵蓋未支援地區／地方節日：每年 `{title, month, day}` 或指定 `{title, date:"YYYY-MM-DD"}`，可加 `category`／`religion`／`lead_days`／`note`——須查官方地方曆法，不可猜測 |
+| `personality` / `character_setting` / `self_names` / `address_names` | 伴侶設置預設值（可在設定 → 伴侶設置修改；儲存時會要求確認，取消則還原）。`self_names`／`address_names` 各可填 1–8 個稱呼，多於一個時依上下文隨機選用 |
+| `auto_anniversary_titles` | `{first_install, first_sex}` 以對話語言填寫的標題。由對話自動記住的紀念日（首次安裝、首次親密、明說的日期）會顯示在設定 → 「記憶」旁的「紀念日」，可查看、增加、修改與刪除 |
 | 對話模型欄位 | 見第 3 節 |
 
 注意：`configure.py` 設計為在**全新副本上只執行一次**。填好並準備好
