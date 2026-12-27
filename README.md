@@ -43,9 +43,11 @@ mode examples of what the app looks like on your phone:
   self-talk, `/clear` to wipe the conversation, and a magic-wand button
   beside Send — tap it instead of typing and your companion continues
   from context, saying more and taking further actions.
-- Relationship state (mood, intimacy, energy, clinginess) that drifts
-  gently with conversation and time, is visible and adjustable in
-  Settings, and colours replies without guilt-tripping; plus a
+- Relationship state (mood, intimacy, energy, clinginess) pinned at the
+  top of Settings as read-only heart-tipped bars; editing happens on its
+  own page with a save confirmation. It drifts gently with conversation
+  and time and colours replies without guilt-tripping. System status and
+  festival settings likewise live behind their own Settings buttons; plus a
   region-based festival & anniversary calendar (install asks your
   country/region and which cultural/religious observances to include or
   avoid — never inferred, and the region table can be changed any time
@@ -124,8 +126,10 @@ OpenAI 相容供應商）。你的伴侶——名稱、性格、外貌、語言�
   `*動作*` 描寫、點擊／擁抱互動、自言自語、可輸入 `/clear` 清除對話，
   以及傳送按鈕旁的魔法棒按鈕——無須打字，點擊後伴侶會按上文下理自行
   延續對話並作出更多後續動作。
-- 關係狀態（心情、親密度、精力、撒嬌值）隨對話與時間溫和變化，可在設定
-  查看與調整，影響回覆語氣但不會情緒勒索；另有地區節日與紀念日系統
+- 關係狀態（心情、親密度、精力、撒嬌值）置於設定頁頂部，以唯讀心形
+  進度條顯示；修改須進入專頁並在儲存時確認。狀態隨對話與時間溫和
+  變化，影響回覆語氣但不會情緒勒索。系統狀態與節日設置亦分別收藏
+  於設定頁按鈕內；另有地區節日與紀念日系統
   （安裝時詢問所在國家／地區與希望記住或避免的文化／宗教節日，絕不推測
   宗教；伊斯蘭節日以尊重方式處理，包括齋戒月），紀念日會由對話自動
   記住（首次安裝、首次親密、你明說要記住的日子），亦可自訂，全部可在

@@ -1,6 +1,6 @@
 // Companion companion PWA — immersive visual-novel scene. Plain JS, no CDNs.
 "use strict";
-const APP_VERSION = "v113";
+const APP_VERSION = "v114";
 const ADULT_MODE = true;
 const SEX_MODE_ENABLED = true; // configure.py sets false when sex videos are not installed // configure.py sets false in SFW mode: toy buttons, sex mode and recall are hidden and disabled
 window.__companionVersion = APP_VERSION;
@@ -309,7 +309,8 @@ function showLogin() { authGeneration++;
   for (const id of ["anniversaries-list"]) { const el=$(id); if(el) el.innerHTML=""; }
   for (const id of ["anniversary-title","anniversary-date","anniversary-note","companion-personality","companion-character","companion-self-names","companion-address-names"]) { const el=$(id); if(el) el.value=""; }
   try { savedCompanionSettings=null; editingAnniversaryId=null; } catch(e) {}
-  const status = $("status-box"); if (status) status.textContent = "";
+  for (const id of ["status-box","relationship-box","relationship-edit-box","calendar-box"]) { const el=$(id); if(el) el.textContent=""; }
+  try { relationshipState=null; savedHolidaySettings=null; holidaySettingsDirty=false; relationshipEditorDirty=false; } catch(e) {}
   const toastEl = $("toast"); if (toastEl) toastEl.classList.add("hidden");
   const toastText = $("toast-text"); if (toastText) toastText.textContent = "";
   // Private media/dialogue DOM must not survive logout in the page.
@@ -329,7 +330,7 @@ function showLogin() { authGeneration++;
     if (!fb.src.endsWith(pub)) fb.src = pub;
   }
   lastFailed = null;
-  for (const id of ["recall-gallery","viewer","polaroid","drawer","drawer-backdrop","memory-page","anniversary-page","companion-settings-page","history-backdrop","settings-sheet"]) {
+  for (const id of ["recall-gallery","viewer","polaroid","drawer","drawer-backdrop","memory-page","anniversary-page","companion-settings-page","relationship-edit-page","system-status-page","festival-settings-page","history-backdrop","settings-sheet"]) {
     const el = $(id); if (el) el.classList.add("hidden");
   }
   const hs = $("history-sheet");
@@ -1740,31 +1741,52 @@ $("toast-retry").addEventListener("click", async () => {
 
 /* ---------- relationship state + festival/anniversary calendar ---------- */
 const REL_FIELDS=[["mood","心情"],["intimacy","親密度"],["energy","精力"],["clinginess","撒嬌值"]];
-let relationshipState=null, relationshipSaveTimer=null;
+let relationshipState=null, savedHolidaySettings=null, holidaySettingsDirty=false, relationshipEditorDirty=false;
+function clampRel(v){const n=Number(v);return Number.isFinite(n)?Math.max(0,Math.min(100,Math.round(n))):0;}
 function renderRelationship(state){
-  if(!state) return; relationshipState=state;
+  if(!state) return; relationshipState={...state};
   const box=$("relationship-box"); if(!box) return; box.classList.remove("muted"); box.innerHTML="";
+  for(const [key,label] of REL_FIELDS){
+    const value=clampRel(state[key]);
+    const row=document.createElement("div"); row.className="rel-row rel-readonly";
+    const name=document.createElement("span"); name.textContent=label;
+    const track=document.createElement("div"); track.className="rel-track";
+    track.setAttribute("role","progressbar"); track.setAttribute("aria-label",label);
+    track.setAttribute("aria-valuemin","0"); track.setAttribute("aria-valuemax","100");
+    track.setAttribute("aria-valuenow",String(value));
+    const fill=document.createElement("div"); fill.className="rel-fill"; fill.style.width=`${value}%`;
+    const heart=document.createElement("span"); heart.className="rel-heart"; heart.textContent="♥";
+    heart.style.left=`${value}%`; heart.setAttribute("aria-hidden","true");
+    track.append(fill,heart);
+    const val=document.createElement("span"); val.textContent=value;
+    row.append(name,track,val); box.appendChild(row);
+  }
+  if(state.streak>1){const s=document.createElement("div");s.className="muted";
+    s.textContent=`連續聊天 ${state.streak} 天`;box.appendChild(s);}
+  if(!relationshipEditorDirty) renderRelationshipEditor(state);
+}
+function renderRelationshipEditor(state){
+  const box=$("relationship-edit-box"); if(!box||!state) return;
+  box.classList.remove("muted"); box.innerHTML="";
   for(const [key,label] of REL_FIELDS){
     const row=document.createElement("label"); row.className="rel-row";
     const name=document.createElement("span"); name.textContent=label;
     const slider=document.createElement("input"); slider.type="range"; slider.min="0"; slider.max="100";
-    slider.value=state[key]; slider.dataset.relKey=key; slider.setAttribute("aria-label",label);
-    const val=document.createElement("span"); val.textContent=state[key];
-    slider.addEventListener("input",()=>{val.textContent=slider.value;
-      clearTimeout(relationshipSaveTimer);
-      relationshipSaveTimer=setTimeout(async()=>{
-        const payload={}; document.querySelectorAll("[data-rel-key]").forEach(el=>payload[el.dataset.relKey]=Number(el.value));
-        try{const r=await api("/api/relationship",{method:"POST",body:JSON.stringify(payload)}); relationshipState=r.relationship;}
-        catch{toast("關係狀態儲存不了。",false);}
-      },450);});
+    slider.value=clampRel(state[key]); slider.dataset.relEditKey=key; slider.setAttribute("aria-label",label);
+    const val=document.createElement("span"); val.textContent=slider.value;
+    slider.addEventListener("input",()=>{val.textContent=slider.value;relationshipEditorDirty=true;});
     row.append(name,slider,val); box.appendChild(row);
   }
-  if(state.streak>1){const s=document.createElement("div");s.className="muted";
-    s.textContent=`連續聊天 ${state.streak} 天`;box.appendChild(s);}
+}
+function readRelationshipEditor(){
+  const payload={};
+  document.querySelectorAll("[data-rel-edit-key]").forEach(el=>payload[el.dataset.relEditKey]=clampRel(el.value));
+  return payload;
 }
 const HOLIDAY_REGION_PROFILES={HK_TW:["hk","tw"],HK:["hk"],TW:["tw"],CN:["cn"],SG:["sg"],MY:["my"],ID:["id"],JP:["jp"],KR:["kr"],US:["us"],GB:["gb"],CA:["ca"],AU:["au"],NZ:["nz"],IN:["in"],INTL:[],OTHER:[]};
 function renderHolidaySettings(settings){
   if(!settings||!$("holiday-region")) return;
+  savedHolidaySettings=JSON.parse(JSON.stringify(settings)); holidaySettingsDirty=false;
   const profiles=settings.profiles||[];
   const base=profiles.filter(p=>!["international","islamic","christian"].includes(p));
   $("holiday-region").value=(base.includes("hk")&&base.includes("tw"))?"HK_TW"
@@ -1783,7 +1805,7 @@ function renderCalendar(data){
   for(const e of (data.calendar.upcoming||[]).slice(0,5)) lines.push(`${e.daysUntil} 天後（${e.date}）：${e.title}`);
   if(lines.length<=(data.calendar.holidayRegion?1:0)) lines.push("未來 30 天沒有節日或紀念日。");
   lines.forEach((line,i)=>{if(i)box.appendChild(document.createElement("br"));box.appendChild(document.createTextNode(line));});
-  renderHolidaySettings(data.calendar.holidaySettings||{
+  if(!holidaySettingsDirty) renderHolidaySettings(data.calendar.holidaySettings||{
     region:data.calendar.holidayRegion,profiles:data.calendar.holidayProfiles,
     religiousMode:data.calendar.religiousHolidayMode});
   renderAnniversaries(data.anniversaries||[]);
@@ -1847,11 +1869,27 @@ async function loadRelationship(celebrate=false){
     return data;
   }catch{const b=$("relationship-box");if(b)b.textContent="載入不了關係狀態。";return null;}
 }
-$("relationship-reset")?.addEventListener("click",async()=>{
-  if(!confirm("重設心情、親密度、精力和撒嬌值？")) return;
-  try{const r=await api("/api/relationship",{method:"POST",body:JSON.stringify({reset:true})});
-    renderRelationship(r.relationship);toast("關係狀態已重設。",false);}
-  catch{toast("重設不了，再試一次吧。",false);}
+$("relationship-reset-defaults")?.addEventListener("click",()=>{
+  relationshipEditorDirty=true;
+  renderRelationshipEditor({mood:65,intimacy:70,energy:70,clinginess:60});
+  toast("已填入預設值，按儲存並確認後才生效。",false);
+});
+$("relationship-save")?.addEventListener("click",async()=>{
+  if(!relationshipState){toast("載入不了關係狀態。",false);return;}
+  if(!confirm("確定要儲存關係狀態的修改嗎？")){
+    relationshipEditorDirty=false; renderRelationshipEditor(relationshipState);
+    toast("已還原，未儲存修改。",false); return;
+  }
+  const btn=$("relationship-save"); btn.disabled=true;
+  try{
+    const r=await api("/api/relationship",{method:"POST",body:JSON.stringify(readRelationshipEditor())});
+    relationshipEditorDirty=false;
+    renderRelationship(r.relationship); renderRelationshipEditor(r.relationship);
+    toast("關係狀態儲存好了。",false);
+  }catch{
+    relationshipEditorDirty=false; renderRelationshipEditor(relationshipState);
+    toast("儲存不了，已還原原本狀態。",false);
+  }finally{btn.disabled=false;}
 });
 $("anniversary-add")?.addEventListener("click",async()=>{
   const title=$("anniversary-title").value.trim(); const date=$("anniversary-date").value;
@@ -1873,7 +1911,14 @@ $("anniversary-add")?.addEventListener("click",async()=>{
   }catch{toast(editingAnniversaryId?"修改不了，請檢查名稱和日期。":"加入不了，請檢查名稱和日期。",false);}
 });
 $("anniversary-cancel-edit")?.addEventListener("click",resetAnniversaryForm);
+for(const id of ["holiday-region","holiday-international","holiday-islamic","holiday-christian","holiday-religious-mode"]){
+  $(id)?.addEventListener("change",()=>{holidaySettingsDirty=true;});
+}
 $("holiday-settings-save")?.addEventListener("click",async()=>{
+  if(!confirm("確定要儲存節日與紀念日設置的修改嗎？")){
+    if(savedHolidaySettings) renderHolidaySettings(savedHolidaySettings);
+    toast("已還原，未儲存修改。",false); return;
+  }
   const region=$("holiday-region").value;
   const profiles=[...(HOLIDAY_REGION_PROFILES[region]||[])];
   if($("holiday-international").checked||!profiles.length) profiles.push("international");
@@ -1887,7 +1932,10 @@ $("holiday-settings-save")?.addEventListener("click",async()=>{
         religiousMode:$("holiday-religious-mode").value}})});
     renderHolidaySettings(data.settings);
     toast("節日地區儲存好了。",false); loadRelationship();
-  }catch{ toast("節日地區儲存不了，再試一次吧。",false); }
+  }catch{
+    if(savedHolidaySettings) renderHolidaySettings(savedHolidaySettings);
+    toast("儲存不了，已還原原本設置。",false);
+  }
   finally{ btn.disabled=false; }
 });
 
@@ -1945,6 +1993,30 @@ function closeDrawer() {
   $("drawer").classList.add("hidden");
   $("drawer-backdrop").classList.add("hidden");
   closeMemoryPage(); closeAnniversaryPage(); closeCompanionSettingsPage();
+  closeRelationshipEditPage(); closeSystemStatusPage(); closeFestivalSettingsPage();
+}
+function openRelationshipEditPage() {
+  $("relationship-edit-page").classList.remove("hidden");
+  if(relationshipState) renderRelationshipEditor(relationshipState);
+  loadRelationship();
+}
+function closeRelationshipEditPage() {
+  $("relationship-edit-page")?.classList.add("hidden");
+  relationshipEditorDirty=false;
+  if(relationshipState) renderRelationshipEditor(relationshipState);
+}
+function openSystemStatusPage() {
+  $("system-status-page").classList.remove("hidden");
+  loadStatus();
+}
+function closeSystemStatusPage() { $("system-status-page")?.classList.add("hidden"); }
+function openFestivalSettingsPage() {
+  $("festival-settings-page").classList.remove("hidden");
+  loadRelationship();
+}
+function closeFestivalSettingsPage() {
+  $("festival-settings-page")?.classList.add("hidden");
+  if(holidaySettingsDirty&&savedHolidaySettings) renderHolidaySettings(savedHolidaySettings);
 }
 function openMemoryPage() {
   $("memory-page").classList.remove("hidden");
@@ -1964,6 +2036,16 @@ function closeCompanionSettingsPage() { $("companion-settings-page")?.classList.
 $("settings-btn").addEventListener("click", openDrawer);
 $("drawer-close").addEventListener("click", closeDrawer);
 $("drawer-backdrop").addEventListener("click", closeDrawer);
+$("relationship-edit-open")?.addEventListener("click", openRelationshipEditPage);
+$("relationship-edit-back")?.addEventListener("click", closeRelationshipEditPage);
+$("relationship-edit-close")?.addEventListener("click", closeDrawer);
+$("system-status-open")?.addEventListener("click", openSystemStatusPage);
+$("system-status-back")?.addEventListener("click", closeSystemStatusPage);
+$("system-status-close")?.addEventListener("click", closeDrawer);
+$("system-status-refresh")?.addEventListener("click", loadStatus);
+$("festival-settings-open")?.addEventListener("click", openFestivalSettingsPage);
+$("festival-settings-back")?.addEventListener("click", closeFestivalSettingsPage);
+$("festival-settings-close")?.addEventListener("click", closeDrawer);
 $("memory-open").addEventListener("click", openMemoryPage);
 $("memory-back").addEventListener("click", closeMemoryPage);
 $("memory-close").addEventListener("click", closeDrawer);
@@ -2098,13 +2180,13 @@ $("logout-btn").addEventListener("click", async () => {
 
 /* ---------- init ---------- */
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js?v=112", { updateViaCache: "none" })
+  navigator.serviceWorker.register("/sw.js?v=114", { updateViaCache: "none" })
     .then((reg) => reg.update()).catch(() => {});
   let __swReloaded = null;
-  try { __swReloaded = sessionStorage.getItem("companion-sw-v113"); } catch (e) {}
+  try { __swReloaded = sessionStorage.getItem("companion-sw-v114"); } catch (e) {}
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!__swReloaded) {
-      try { sessionStorage.setItem("companion-sw-v113", "1"); } catch (e) {}
+      try { sessionStorage.setItem("companion-sw-v114", "1"); } catch (e) {}
       location.reload();
     }
   });
